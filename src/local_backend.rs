@@ -830,6 +830,7 @@ impl LocalBackend {
         output.events.insert(
             0,
             BackendEvent::Diagnostic(DiagnosticEvent {
+                at: received_at,
                 direction: DiagnosticDirection::In,
                 label,
                 raw_bytes,

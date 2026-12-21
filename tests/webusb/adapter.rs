@@ -18,6 +18,8 @@ pub fn boundary_start() {
     wasm_bindgen_futures::spawn_local(async move {
         while let Some(event) = receive.next().await {
             let text = match event {
+                BackendEvent::Diagnostic(d) => serde_json::json!({"diagnostic": d.raw_bytes}),
+                BackendEvent::DevicesUpdated(devices) => serde_json::json!({"vendors": devices.iter().map(|d| d.vendor_id).collect::<Vec<_>>()}),
                 BackendEvent::Update(state) => serde_json::json!({"update": state.update}),
                 BackendEvent::Snapshot(snapshot) => serde_json::json!({"snapshot": snapshot}),
                 BackendEvent::Sample(sample) => serde_json::json!({"sample": sample}),
@@ -34,6 +36,7 @@ pub fn boundary_start() {
 pub fn boundary_command(kind: &str, body: &str) {
     use crate::core::ApiCommand;
     let command = match kind {
+        "refresh" => BackendCommand::RefreshDevices,
         "connect" => BackendCommand::Connect(0),
         "disconnect" => BackendCommand::Disconnect,
         "start" => BackendCommand::StartTest(serde_json::from_str(body).unwrap()),

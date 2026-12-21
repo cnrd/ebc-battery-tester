@@ -247,6 +247,7 @@ pub(super) async fn remote_task(
                             }
                             for command in remote_api_commands(command) {
                                 event_tx.send(BackendEvent::Diagnostic(DiagnosticEvent {
+                                    at: web_time::Instant::now(),
                                     direction: DiagnosticDirection::Out,
                                     label: format!("{command:?}"),
                                     raw_bytes: Vec::new(),

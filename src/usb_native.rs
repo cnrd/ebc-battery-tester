@@ -9,33 +9,41 @@ use crate::backend::{
 use crate::device::{OUTBOUND_FRAME_SIZE, OutboundFrame, UsbDeviceInfo};
 use crate::local_backend::{LocalBackend, LocalOutput};
 use futures::channel::mpsc::UnboundedReceiver;
-use serialport::SerialPortType;
+use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
 
 const BAUD_RATE: u32 = 9600;
 const SLEEP_DURATION: std::time::Duration = std::time::Duration::from_millis(10);
 
-fn available_devices() -> Vec<UsbDeviceInfo> {
-    let all_ports = serialport::available_ports().unwrap_or_default();
-    log::debug!("All serial ports: {all_ports:?}");
-    all_ports
+fn usb_ports(ports: Vec<SerialPortInfo>) -> Vec<(String, UsbPortInfo)> {
+    ports
         .into_iter()
-        .filter_map(|p| {
-            if let SerialPortType::UsbPort(usb) = p.port_type
-                && usb.vid == crate::device::VENDOR_ID
+        .filter_map(|p| match p.port_type {
+            SerialPortType::UsbPort(usb)
+                if matches!(
+                    usb.vid,
+                    crate::device::CH340_VENDOR_ID | crate::device::CP210X_VENDOR_ID
+                ) =>
             {
-                return Some(UsbDeviceInfo {
-                    product_name: usb.product.unwrap_or_default(),
-                    manufacturer_name: usb.manufacturer.unwrap_or_default(),
-                    vendor_id: usb.vid,
-                    product_id: usb.pid,
-                });
+                Some((p.port_name, usb))
             }
-            None
+            _ => None,
         })
         .collect()
 }
 
-pub fn spawn_backend(
+fn device_info((name, usb): &(String, UsbPortInfo)) -> UsbDeviceInfo {
+    UsbDeviceInfo {
+        product_name: usb
+            .product
+            .as_ref()
+            .map_or_else(|| name.clone(), |product| format!("{product} ({name})")),
+        manufacturer_name: usb.manufacturer.clone().unwrap_or_default(),
+        vendor_id: usb.vid,
+        product_id: usb.pid,
+    }
+}
+
+pub(crate) fn spawn_backend(
     command_rx: UnboundedReceiver<BackendCommand>,
     event_tx: BackendEventSender,
 ) -> Result<std::thread::JoinHandle<()>, String> {
@@ -45,18 +53,26 @@ pub fn spawn_backend(
         .map_err(|error| format!("failed to spawn local backend thread: {error}"))
 }
 
-fn find_ch340_port(idx: usize) -> Option<String> {
-    serialport::available_ports()
-        .ok()?
-        .into_iter()
-        .filter(|p| matches!(&p.port_type, SerialPortType::UsbPort(usb) if usb.vid == crate::device::VENDOR_ID))
-        .nth(idx)
-        .map(|p| p.port_name)
+fn selected_port<'a>(
+    listed: &'a [(String, UsbPortInfo)],
+    idx: usize,
+    current: &[(String, UsbPortInfo)],
+) -> Result<&'a str, String> {
+    // Re-enumeration can reorder ports. Never open a replacement by index.
+    listed
+        .get(idx)
+        .filter(|port| current.contains(port))
+        .map(|(name, _)| name.as_str())
+        .ok_or_else(|| "USB device changed or unavailable; refresh and select it again".to_owned())
 }
 
-fn connect(idx: usize) -> Result<Box<dyn serialport::SerialPort>, String> {
-    let name = find_ch340_port(idx).ok_or_else(|| format!("No CH340 device at index {idx}"))?;
-    let mut port = serialport::new(&name, BAUD_RATE)
+fn connect(
+    idx: usize,
+    listed: &[(String, UsbPortInfo)],
+) -> Result<Box<dyn serialport::SerialPort>, String> {
+    let current = usb_ports(serialport::available_ports().map_err(|e| e.to_string())?);
+    let name = selected_port(listed, idx, &current)?;
+    let mut port = serialport::new(name, BAUD_RATE)
         .data_bits(serialport::DataBits::Eight)
         .parity(serialport::Parity::Odd)
         .stop_bits(serialport::StopBits::One)
@@ -82,6 +98,7 @@ fn backend_runtime(
     mut port: Option<Box<dyn serialport::SerialPort>>,
 ) {
     let mut backend = LocalBackend::default();
+    let mut listed = Vec::new();
     let mut ingress = crate::device::SerialIngress::default();
     let mut ingress_context = (0, None);
     // A supplied port is a software-test seam for opening, not an alternate
@@ -131,7 +148,10 @@ fn backend_runtime(
             }
             match command {
                 Ok(BackendCommand::RefreshDevices) => {
-                    event_tx.send(BackendEvent::DevicesUpdated(available_devices()));
+                    listed = usb_ports(serialport::available_ports().unwrap_or_default());
+                    event_tx.send(BackendEvent::DevicesUpdated(
+                        listed.iter().map(device_info).collect(),
+                    ));
                 }
                 Ok(BackendCommand::Connect(idx)) => {
                     retire_existing_port(&mut backend, &mut port, &event_tx);
@@ -141,9 +161,9 @@ fn backend_runtime(
                         &event_tx,
                         &mut backend,
                     );
-                    event_tx.send(outgoing(OutboundFrame::Connect(idx)));
-                    match connect(idx) {
+                    match connect(idx, &listed) {
                         Ok(p) => {
+                            event_tx.send(outgoing(OutboundFrame::Connect(idx)));
                             port = Some(p);
                             publish(
                                 backend.connection_established(),
@@ -388,7 +408,6 @@ fn publish_inner(
             continue;
         }
         let frame = send.frame();
-        event_tx.send(outgoing(frame));
         let result = if let Some(port) = port {
             crate::transport_time::write_frame(port.as_mut(), frame)
         } else {
@@ -396,6 +415,8 @@ fn publish_inner(
         };
         if let Err(error) = &result {
             log::error!("Failed to send {frame:?}: {error}");
+        } else {
+            event_tx.send(outgoing(frame));
         }
         let failed = result.is_err();
         if !failed
@@ -437,6 +458,7 @@ fn publish_inner(
 
 fn outgoing(frame: OutboundFrame) -> BackendEvent {
     BackendEvent::Diagnostic(DiagnosticEvent {
+        at: web_time::Instant::now(),
         direction: DiagnosticDirection::Out,
         label: format!("{frame:?}"),
         raw_bytes: <[u8; OUTBOUND_FRAME_SIZE]>::from(frame).to_vec(),
@@ -453,6 +475,38 @@ mod tests {
     };
     use futures::channel::mpsc;
     use serialport::SerialPort as _;
+
+    #[test]
+    fn native_usb_selection_matches_listed_adapter_across_port_changes() {
+        let port = |name: &str, vid| SerialPortInfo {
+            port_name: name.to_owned(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid,
+                pid: 1,
+                serial_number: Some(name.to_owned()),
+                manufacturer: None,
+                product: None,
+            }),
+        };
+        let listed = usb_ports(vec![
+            port("other", 0x0403),
+            port("CH", 0x1a86),
+            SerialPortInfo {
+                port_name: "internal".to_owned(),
+                port_type: SerialPortType::Unknown,
+            },
+            port("CP", 0x10c4),
+        ]);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(device_info(&listed[1]).vendor_id, 0x10c4);
+        let mut current = listed.clone();
+        current.reverse();
+        assert_eq!(selected_port(&listed, 0, &current).as_deref(), Ok("CH"));
+        assert_eq!(selected_port(&listed, 1, &current).as_deref(), Ok("CP"));
+        current[0].1.serial_number = Some("replacement".to_owned());
+        assert!(selected_port(&listed, 1, &current).is_err());
+        assert!(selected_port(&listed, 2, &current).is_err());
+    }
 
     fn raw_report(state: u8, capacity: u16) -> Vec<u8> {
         let mut bytes = vec![

@@ -339,6 +339,7 @@ fn send_backend_command(
         }
         BackendCommand::StartTest(request) => {
             event_tx.send(BackendEvent::Diagnostic(DiagnosticEvent {
+                at: web_time::Instant::now(),
                 direction: DiagnosticDirection::Out,
                 label: "StartTest".to_owned(),
                 raw_bytes: Vec::new(),
@@ -349,6 +350,7 @@ fn send_backend_command(
         }
         BackendCommand::StartCycle(request) => {
             event_tx.send(BackendEvent::Diagnostic(DiagnosticEvent {
+                at: web_time::Instant::now(),
                 direction: DiagnosticDirection::Out,
                 label: "StartCycle".to_owned(),
                 raw_bytes: Vec::new(),
@@ -496,6 +498,7 @@ fn send_backend_command(
         }
         BackendCommand::StopCycle => {
             event_tx.send(BackendEvent::Diagnostic(DiagnosticEvent {
+                at: web_time::Instant::now(),
                 direction: DiagnosticDirection::Out,
                 label: "StopCycle".to_owned(),
                 raw_bytes: Vec::new(),
@@ -517,6 +520,7 @@ fn send_backend_command(
     }
     for command in remote_api_commands(command) {
         event_tx.send(BackendEvent::Diagnostic(DiagnosticEvent {
+            at: web_time::Instant::now(),
             direction: DiagnosticDirection::Out,
             label: format!("{command:?}"),
             raw_bytes: Vec::new(),

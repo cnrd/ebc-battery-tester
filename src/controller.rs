@@ -2906,6 +2906,29 @@ mod tests {
     }
 
     #[test]
+    fn timer_sync_counts_running_minutes_across_a_long_pause_and_resets_on_start() {
+        let mut clock = TestClock::new(0);
+        let start = Instant::now();
+        clock.resume(start);
+        let at = |s| start + Duration::from_secs(s);
+        assert_eq!(clock.next_timer_sync(at(59)), None);
+        assert_eq!(clock.next_timer_sync(at(60)), Some(1));
+        assert_eq!(clock.next_timer_sync(at(90)), None);
+        clock.stop(at(90));
+        let resumed = 90 + 2 * 3600;
+        assert_eq!(clock.next_timer_sync(at(resumed)), None);
+        clock.resume(at(resumed));
+        assert_eq!(clock.next_timer_sync(at(resumed + 29)), None);
+        assert_eq!(clock.next_timer_sync(at(resumed + 30)), Some(2));
+        assert_eq!(clock.next_timer_sync(at(resumed + 150)), Some(4));
+        clock.stop(at(resumed + 150));
+        clock.start_fresh();
+        clock.resume(at(resumed + 160));
+        assert_eq!(clock.next_timer_sync(at(resumed + 219)), None);
+        assert_eq!(clock.next_timer_sync(at(resumed + 220)), Some(1));
+    }
+
+    #[test]
     fn timer_sync_stops_at_canonical_bound() {
         let mut controller = controller();
         commit(&mut controller, ApiCommand::Start(config()));

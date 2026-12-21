@@ -56,16 +56,19 @@ device in this mode, so do not close the page during a test.
 ```mermaid
 flowchart LR
     Browser[Browser / installed PWA] -->|same-origin HTTP + WebSocket| Server[ebc-server]
-    Server -->|serial, 9600 baud| CH340[CH340 USB cable]
-    CH340 --> EBC[EBC-A20]
+    Server -->|serial, 9600 baud| Serial[CH340 or CP210x USB cable]
+    Serial --> EBC[EBC-A20]
     Server --> Data[/data/session.json + samples.csv + runs/]
-    Desktop[Native desktop GUI] -->|serial directly| CH340
-    WebUSB[Chromium direct WebUSB mode] -->|USB directly| CH340
+    Desktop[Native desktop GUI] -->|serial directly| Serial
+    WebUSB[Chromium direct WebUSB mode] -->|CH340 cable only| EBC
 ```
 
-Only one process or browser may own the device at a time. The supplied cable
-contains a CH340 adapter; a plain mini-USB cable does not provide the serial
-interface.
+Only one process or browser may own the device at a time. Use a tester cable
+with a USB-to-serial adapter; a plain mini-USB cable lacks the serial interface.
+Native discovery includes CH340 and CP210x adapters by vendor ID. Check the
+selected port before connecting, since other devices can share these IDs.
+For CP210x in a browser, use the remote UI with the server's serial port.
+Direct WebUSB uses CH340-specific initialization.
 
 HTTP handlers and serial polling do not share an async-runtime worker: all
 device lifecycle, protocol I/O, timing, and persistence are serialized by one
@@ -109,6 +112,8 @@ the server binary itself.
 - Prerelease `v2.8.0-rc.1` publishes only `2.8.0-rc.1`, not stable aliases.
 - Every publication also has `sha-<full 40-character Git SHA>`.
 
+Before tagging a release, bump the version in `Cargo.toml`, run `cargo build`,
+and commit the updated `Cargo.lock` alongside the manifest.
 Version tags are release-tag builds, not aliases for the current main image.
 Release tags must match the Cargo package version and point to a commit contained
 in main. Do not move or reuse a release tag for a different commit; publication
@@ -180,9 +185,9 @@ Compose does not force pulls on every start; use `docker compose pull` explicitl
 when updating a rolling channel. Ensure the host data directory is writable by
 the configured `PUID`/`PGID`.
 
-In server/native serial mode, leave the Linux `ch341` driver attached. Do not
+In server/native serial mode, leave the Linux `ch341` or `cp210x` driver attached. Do not
 install an unbind udev rule: the server needs the resulting `/dev/ttyUSB*`
-device. On Windows, use the normal CH340 serial driver for the native app.
+device. On Windows, use the adapter's serial driver for the native app.
 
 ## Configuration
 
@@ -620,7 +625,7 @@ deployments:
 ```json
 {
   "service": "ebc-battery-tester",
-  "server_version": "0.5.0",
+  "server_version": "0.6.0",
   "api_version": 1,
   "instance_id": "7f7fb259-89ef-49c2-a545-40ecf8d63e22",
   "capabilities": [

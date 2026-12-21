@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-pub const VENDOR_ID: u16 = 0x1A86;
+pub const CH340_VENDOR_ID: u16 = 0x1A86;
+pub const CP210X_VENDOR_ID: u16 = 0x10C4;
+/// Original public name for the CH340 vendor.
+pub const VENDOR_ID: u16 = CH340_VENDOR_ID;
 
 pub const INBOUND_FRAME_SIZE: usize = 19;
 pub const OUTBOUND_FRAME_SIZE: usize = 10;

@@ -147,6 +147,7 @@ pub(crate) struct DeviceSession {
     pub(crate) current_run: CurrentRunMetadata,
     pub(crate) saved_recipes: Vec<SavedRecipe>,
     pub(crate) log_entries: Vec<LogEntry>,
+    log_origin: web_time::Instant,
     pub(crate) command_error: Option<String>,
     transport_mode: TransportMode,
     capabilities: Capabilities,
@@ -185,6 +186,7 @@ impl Default for DeviceSession {
             current_run: CurrentRunMetadata::default(),
             saved_recipes: Vec::new(),
             log_entries: Vec::new(),
+            log_origin: web_time::Instant::now(),
             command_error: None,
             transport_mode: TransportMode::Direct,
             capabilities: Capabilities::default(),
@@ -634,7 +636,22 @@ impl DeviceSession {
         }
     }
 
-    pub(crate) fn consume_events(&mut self, ctx: &egui::Context) {
+    fn record_diagnostic(&mut self, event: crate::backend::DiagnosticEvent) {
+        self.log_entries.push(LogEntry {
+            direction: match event.direction {
+                DiagnosticDirection::In => LogDirection::In,
+                DiagnosticDirection::Out => LogDirection::Out,
+            },
+            label: event.label,
+            timestamp: event
+                .at
+                .saturating_duration_since(self.log_origin)
+                .as_secs_f64(),
+            raw_bytes: event.raw_bytes,
+        });
+    }
+
+    pub(crate) fn consume_events(&mut self) {
         while let Some(event) = self.backend.try_event() {
             match event {
                 BackendEvent::HistoryResult { request, result } => {
@@ -683,15 +700,7 @@ impl DeviceSession {
                 }
                 BackendEvent::CommandSucceeded => self.command_error = None,
                 BackendEvent::CommandError(error) => self.command_error = Some(error),
-                BackendEvent::Diagnostic(event) => self.log_entries.push(LogEntry {
-                    direction: match event.direction {
-                        DiagnosticDirection::In => LogDirection::In,
-                        DiagnosticDirection::Out => LogDirection::Out,
-                    },
-                    label: event.label,
-                    timestamp: ctx.input(|input| input.time),
-                    raw_bytes: event.raw_bytes,
-                }),
+                BackendEvent::Diagnostic(event) => self.record_diagnostic(event),
             }
         }
     }
@@ -1140,9 +1149,7 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("failed to create remote session: {error}"));
         session.saved_recipes = vec![saved_recipe("old", "Old", 9)];
-        wait_for_recipes(&mut session, &context, |recipes| {
-            recipes == [authoritative.clone()]
-        });
+        wait_for_recipes(&mut session, |recipes| recipes == [authoritative.clone()]);
 
         send_events
             .send(vec![
@@ -1150,7 +1157,7 @@ mod tests {
                 WebSocketEvent::RecipeUpsert(marker.clone()),
             ])
             .unwrap_or_else(|error| panic!("failed to send upsert events: {error}"));
-        wait_for_recipes(&mut session, &context, |recipes| recipes.contains(&marker));
+        wait_for_recipes(&mut session, |recipes| recipes.contains(&marker));
         assert!(session.saved_recipes.contains(&authoritative));
 
         send_events
@@ -1160,9 +1167,7 @@ mod tests {
                 WebSocketEvent::RecipeUpsert(final_marker.clone()),
             ])
             .unwrap_or_else(|error| panic!("failed to send delete events: {error}"));
-        wait_for_recipes(&mut session, &context, |recipes| {
-            recipes.contains(&final_marker)
-        });
+        wait_for_recipes(&mut session, |recipes| recipes.contains(&final_marker));
         assert!(
             !session
                 .saved_recipes
@@ -1224,14 +1229,25 @@ mod tests {
             .unwrap_or_else(|error| panic!("failed to send WebSocket event: {error}"));
     }
 
-    fn wait_for_recipes(
-        session: &mut DeviceSession,
-        context: &egui::Context,
-        condition: impl Fn(&[SavedRecipe]) -> bool,
-    ) {
+    #[test]
+    fn batched_diagnostics_preserve_worker_time() {
+        let mut session = DeviceSession::default();
+        for seconds in [2, 62] {
+            session.record_diagnostic(crate::backend::DiagnosticEvent {
+                at: session.log_origin + Duration::from_secs(seconds),
+                direction: DiagnosticDirection::In,
+                label: String::new(),
+                raw_bytes: vec![],
+            });
+        }
+        assert_eq!(session.log_entries[0].timestamp as u64, 2);
+        assert_eq!(session.log_entries[1].timestamp as u64, 62);
+    }
+
+    fn wait_for_recipes(session: &mut DeviceSession, condition: impl Fn(&[SavedRecipe]) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            session.consume_events(context);
+            session.consume_events();
             if condition(&session.saved_recipes) {
                 return;
             }

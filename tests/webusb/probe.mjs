@@ -32,7 +32,9 @@ export default async ({ page, context = {} }) => {
         return Promise.resolve({ status: 'ok', bytesWritten: bytes.length });
       },
     };
-    Object.defineProperty(navigator, 'usb', { value: { getDevices: async () => [device] } });
+    // A prior grant for a CP210x must never receive CH340 setup or writes.
+    const cp210x = { vendorId: 0x10c4, open: async () => { usb.unsupportedOpen = true; throw new Error('opened CP210x'); } };
+    Object.defineProperty(navigator, 'usb', { value: { getDevices: async () => usb.cpOnly ? [cp210x] : [cp210x, device] } });
     window.release = outcome => {
       const pending = usb.held.shift();
       if (outcome === 'reject') pending.reject(new Error('injected rejection'));
@@ -124,6 +126,17 @@ export default async ({ page, context = {} }) => {
   await command('disconnect'); r = await capture(); assert(count(r, 2) === 4 && count(r, 6) === 1, 'safe disconnect must write Stop then Disconnect');
   results.push('unknown connection safety Stop / expiry / retry / disconnect');
 
+  await command('refresh');
+  r = await capture();
+  assert(r.events.some(e => e.vendors?.length === 1 && e.vendors[0] === 0x1a86), 'mixed USB grants listed unsupported devices');
+  await page.evaluate(() => { mockUsb.cpOnly = true; });
+  await command('refresh');
+  await command('connect');
+  r = await capture();
+  assert(r.events.some(e => e.vendors?.length === 0) && !await page.evaluate(() => mockUsb.unsupportedOpen),
+    'CP210x must be excluded before WebUSB open');
+  results.push('mixed and CP210x-only grants exclude unsupported devices');
+
   for (const outcome of ['ok', 'reject', 'short', 'stall']) {
     for (const states of [[0], [10], [100], [110], [0, 10, 100, 0]]) {
       await setup();
@@ -135,6 +148,7 @@ export default async ({ page, context = {} }) => {
       }
       const prior = await capture();
       const startsBefore = count(prior, 1), stopsBefore = count(prior, 2);
+      if (startsBefore) assert(prior.events.some(e => e.diagnostic?.[1] === 1), 'missing timely Start write diagnostic');
       await page.evaluate(() => { mockUsb.hold = true; });
       await command('start', { config });
       await page.waitForFunction(() => mockUsb.held.length === 1);
@@ -143,6 +157,7 @@ export default async ({ page, context = {} }) => {
       // Exact receipt age == timeout. The transfer completes after that boundary.
       await advance(10000); await page.evaluate(o => release(o), outcome); await pause(250);
       r = await capture();
+      assert(!r.events.some(e => e.diagnostic?.[1] === 1), `${outcome}: expired Start logged as sent`);
       assert(!latest(r).device.activity_known && latest(r).test.state === 'recovered_uncertain', `${outcome}/${states}: old report restored authority`);
       assert(!r.events.some(e => e.sample || e.cycle_sample), 'old reports cannot sample');
       await command('start', { config }); await command('resume', config);
