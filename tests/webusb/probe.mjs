@@ -62,8 +62,8 @@ export default async ({ page, context = {} }) => {
   // A read issued before a lifecycle write is conservatively pre-fence even
   // when its callback comes later. Send a separate subsequent observation; do
   // not retimestamp or reinject the held transfer as post-command evidence.
-  const report = async (state = 0, capacity = 0) => {
-    for (let i = 0; i < 2; i++) { await advance(1); await page.evaluate((s, c) => inject(s, c), state, capacity); await pause(100); }
+  const report = async (state = 0, capacity = 0, current) => {
+    for (let i = 0; i < 2; i++) { await advance(1); await page.evaluate((s, c, a) => inject(s, c, a), state, capacity, current); await pause(100); }
   };
    let currentState;
    const capture = async () => {
@@ -85,7 +85,34 @@ export default async ({ page, context = {} }) => {
   }
 
   let r;
-   if (context.section !== 'modes' && context.section !== 'conformance') {
+  if (context.section === 'cv-timeout') {
+    for (const absorption of [false, true]) {
+      await setup();
+      const cv = { ...configs[2], voltage_mv: absorption ? 4000 : 4200,
+        charging_timeout_min: absorption ? 0 : 1, absorption_timeout_min: absorption ? 1 : 0 };
+      const steps = [cv, config].map(config => ({ type: 'device', config, completion: 'hardware' }));
+      await command('cycle', { recipe: { steps, repeat_count: 1 } });
+      await report(12, 1);
+      // Each report pair advances the controlled clock by another 2 ms.
+      for (let i = 2; i <= 12; i++) { await advance(4998); await report(12, i); }
+      await advance(4900); await pause(250); r = await capture();
+      assert(count(r, 33) === 1 && count(r, 2) === 0 && count(r, 1) === 0 && latest(r).cycle.state === 'running_step',
+        'CV did not remain running until the one-minute deadline');
+      await advance(100);
+      await page.waitForFunction(() => mockUsb.writes.some(w => w.bytes[1] === 2), { timeout: 3000 });
+      r = await capture();
+      assert(count(r, 2) === 1 && r.writes.at(-1).bytes.join() === '250,2,0,0,0,0,0,0,2,248' &&
+        latest(r).device.active && count(r, 1) === 0, 'CV timeout must write Stop and await physical confirmation');
+      await report(2, 12, 10); r = await capture();
+      assert(latest(r).cycle.state === 'settling' && count(r, 1) === 0, 'CV retained current allowed CC Start');
+      await advance(1); await page.evaluate(() => inject(2, 12, 0)); await pause(250); r = await capture();
+      assert(count(r, 33) === 1 && count(r, 2) === 1 && count(r, 1) === 1 && latest(r).test.state === 'starting',
+        'later CV zero must allow exactly one CC Start');
+      await command('shutdown');
+      results.push(`one-minute CV ${absorption ? 'absorption' : 'charging'} timeout Stop, inactive, settled zero, CC Start`);
+    }
+  }
+  if (!context.section || context.section === 'queue') {
   await setup(false);
   await command('stop');
   r = await capture();
@@ -216,7 +243,7 @@ export default async ({ page, context = {} }) => {
   await command('shutdown'); await cdp.detach(); results.push('tab suspension/resumption expiry before autonomous Rest Start');
   }
 
-   if (context.section !== 'queue' && context.section !== 'conformance') {
+  if (!context.section || context.section === 'modes') {
   for (let owned = 0; owned < 3; owned++) {
     for (let observed = 0; observed < 3; observed++) {
       if (owned === observed) continue;

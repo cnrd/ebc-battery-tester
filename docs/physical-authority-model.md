@@ -251,7 +251,7 @@ The Active metrics columns assume an ordinary report for a sample row. Firmware 
 | None/Idle | none or manual | Physical matrix | N | N | N | N |
 | Preparing | none; fresh settled precondition | N / N / N / N / N | N | N | C validated current execution | C ordinary observation |
 | StartingStep | acquisition pending after actual write | N / N / N / N / N | N | N | C compatible post-write Active only | C ordinary observation, no fabricated owned values |
-| RunningStep | owned child | N / N / N / N / N | N until eligible Finished | N | C compatible terminal evidence | C ordinary observation |
+| RunningStep | owned child or pending charge cutoff (§6.3) | N / N / N / N / N | N until eligible Finished or confirmed cutoff | N | C compatible terminal evidence | C ordinary observation |
 | Stopping | no continuing Active control; optional closing token | N / N / N / N / N | N | N | Only stop confirmation/interruption | C ordinary observation, frozen owned values |
 | Settling | none; completed-child barrier | N / N / N / N / N | C later fresh same-mode non-active, current 0 | N | C only after barrier and receive-prefix reconciliation | C ordinary observation |
 | Resting | none; scheduling reservation | N / N / N / N / N | N | C fresh settled evidence, uninterrupted Rest | C finite recipe/repeat only | C ordinary inactive observation |
@@ -300,6 +300,30 @@ Compatible ordinary Finished terminates an owned Active run as Completed; compat
 Compatible firmware-inactive immediately ends Active control authority and freezes elapsed/energy. It MAY leave the terminal reason unresolved until the next compatible ordinary report distinguishes Stopped from Completed. That report may resolve the child into Settling on Finished. A later Active without a new command is unowned and interrupts the cycle; it MUST NOT reactivate the old owner. While waiting for a terminal reason, inactivity is known, but Start/Continue remains blocked until resolution or explicit user cancellation of that pending semantic result.
 
 For cycles, Finished enters Settling. A **later** eligible report (a greater receive ordinal, not necessarily a greater coarse timestamp) must confirm same-mode non-active and current 0. The Finished report itself MUST NOT simultaneously satisfy the barrier. Firmware-inactive can satisfy this later barrier because its inactivity/current fields are explicit. Unexpected Active or wrong mode interrupts it.
+
+### 6.3 Configured charging cutoffs
+
+For CV, the backend MAY enforce two independent limits on the owned monotonic
+clock. Charging timeout starts at the first owned Active receipt. Absorption
+timeout starts at the first owned Active receipt whose measured voltage meets
+or exceeds the configured target, including firmware evidence. Subsequent
+voltage dips MUST NOT restart it. The charging timer includes absorption.
+Zero disables a limit. New Starts, including new cycle children, reset both.
+
+At or beyond the earliest enabled deadline, reconcile ingress and expire
+authority first. While the compatible Active operation is still owned, the
+backend MUST prioritize one real Stop over TimerSync. Acceptance ends Active
+control and freezes owned metrics as in §8. The cycle retains its RunningStep
+reservation pending the outcome. A timeout MUST NOT grant completion from a
+clock, a write result alone, or a duplicate no-frame Stop.
+
+Only a successful timeout Stop write with uninterrupted attribution and a
+compatible fresh post-fence inactive report can complete the step as a timed
+cutoff. This report enters Settling; a **later** eligible inactive zero report
+and the §4.4 barrier are still required. Explicit Stop overrides pending
+automatic completion even when deduplicated. Loss of authority, write failure
+or contradiction MUST prevent automatic advancement. An unconfirmed Stop
+never restores ownership or blocks explicit safety retry beyond §8's bounds.
 
 ## 7. Revocation and contradictory modes
 

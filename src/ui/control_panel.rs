@@ -2,6 +2,37 @@ use crate::core::{ApiCommand, RenameRequest, StartTestRequest, TestConfiguration
 use crate::device;
 use crate::session::DeviceSession;
 
+pub(super) fn charge_timeout_rows(ui: &mut egui::Ui, charging: &mut u16, absorption: &mut u16) {
+    for (label, minutes) in [
+        ("Charging timeout", charging),
+        ("Absorption timeout", absorption),
+    ] {
+        ui.label(label);
+        ui.add(
+            egui::DragValue::new(minutes)
+                .range(0..=device::MAX_CUTOFF_TIME_MIN)
+                .suffix(" min"),
+        );
+        ui.end_row();
+    }
+}
+
+pub(super) const CHARGE_TIMEOUT_HELP: &str = "0 disables each timeout. Charging time starts when charging becomes active and includes \
+     absorption. Absorption time starts when voltage first reaches the target and keeps counting \
+     even if voltage drops. The timers overlap; the first to expire stops charging.";
+
+pub(super) fn charge_timeout_summary(charging: u16, absorption: u16) -> String {
+    let duration = |minutes: u16| match minutes {
+        0 => "disabled".to_owned(),
+        _ => format!("{minutes} min"),
+    };
+    format!(
+        "Charging timeout: {} · Absorption timeout: {}",
+        duration(charging),
+        duration(absorption)
+    )
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(crate) struct ControlPanel {
@@ -13,6 +44,8 @@ pub(crate) struct ControlPanel {
     charge_current: f32,
     charge_voltage: f32,
     charge_cutoff_current: f32,
+    charging_timeout_min: u16,
+    absorption_timeout_min: u16,
     run_name: String,
     #[serde(skip)]
     discharge_time_enabled: bool,
@@ -33,6 +66,8 @@ impl Default for ControlPanel {
             charge_current: 0.0,
             charge_voltage: 0.0,
             charge_cutoff_current: 0.0,
+            charging_timeout_min: 0,
+            absorption_timeout_min: 0,
             run_name: String::new(),
             discharge_time_enabled: false,
             run_name_edit: String::new(),
@@ -71,7 +106,6 @@ impl ControlPanel {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        let selected_mode = self.selected_device_mode;
         egui::Grid::new("control_grid").show(ui, |ui| {
             ui.label("Run name (optional)");
             ui.text_edit_singleline(&mut self.run_name);
@@ -89,7 +123,7 @@ impl ControlPanel {
                     }
                 });
             ui.end_row();
-            match selected_mode {
+            match self.selected_device_mode {
                 device::DeviceMode::DischargeConstantCurrent => {
                     self.discharge_constant_current_params(ui);
                 }
@@ -101,6 +135,9 @@ impl ControlPanel {
                 }
             }
         });
+        if self.selected_device_mode == device::DeviceMode::ChargeConstantVoltage {
+            ui.weak(CHARGE_TIMEOUT_HELP);
+        }
     }
 
     fn current_run_ui(&mut self, session: &mut DeviceSession, ui: &mut egui::Ui) {
@@ -109,6 +146,18 @@ impl ControlPanel {
             self.run_name_edit.clear();
             return;
         };
+
+        if let Some(TestConfiguration::ChargeConstantVoltage {
+            charging_timeout_min,
+            absorption_timeout_min,
+            ..
+        }) = session.current_test_config
+        {
+            ui.label(format!(
+                "Current run settings: {}",
+                charge_timeout_summary(charging_timeout_min, absorption_timeout_min)
+            ));
+        }
 
         if let Some(context) = &session.current_run.cycle {
             self.synced_run = None;
@@ -386,6 +435,21 @@ impl ControlPanel {
                 .custom_parser(|s| s.replace(',', ".").parse::<f64>().ok()),
         );
         ui.end_row();
+        charge_timeout_rows(
+            ui,
+            &mut self.charging_timeout_min,
+            &mut self.absorption_timeout_min,
+        );
+    }
+
+    fn charge_config(&self) -> TestConfiguration {
+        TestConfiguration::ChargeConstantVoltage {
+            current_ma: (self.charge_current * 1000.0) as u16,
+            voltage_mv: (self.charge_voltage * 1000.0) as u16,
+            cutoff_current_ma: (self.charge_cutoff_current * 1000.0) as u16,
+            charging_timeout_min: self.charging_timeout_min,
+            absorption_timeout_min: self.absorption_timeout_min,
+        }
     }
 
     fn charge_constant_voltage_buttons(&self, session: &mut DeviceSession, ui: &mut egui::Ui) {
@@ -403,11 +467,7 @@ impl ControlPanel {
                 .clicked()
             {
                 session.start_test(StartTestRequest {
-                    config: TestConfiguration::ChargeConstantVoltage {
-                        current_ma: (self.charge_current * 1000.0) as u16,
-                        voltage_mv: (self.charge_voltage * 1000.0) as u16,
-                        cutoff_current_ma: (self.charge_cutoff_current * 1000.0) as u16,
-                    },
+                    config: self.charge_config(),
                     name: Some(self.run_name.clone()),
                 });
             }
@@ -415,12 +475,39 @@ impl ControlPanel {
                 .add_enabled(session.can_resume(), egui::Button::new("Continue"))
                 .clicked()
             {
-                session.resume(TestConfiguration::ChargeConstantVoltage {
-                    current_ma: (self.charge_current * 1000.0) as u16,
-                    voltage_mv: (self.charge_voltage * 1000.0) as u16,
-                    cutoff_current_ma: (self.charge_cutoff_current * 1000.0) as u16,
-                });
+                session.resume(self.charge_config());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_charge_draft_defaults_and_round_trips() -> serde_json::Result<()> {
+        let mut panel: ControlPanel = serde_json::from_str(r#"{"charge_current":1.5}"#)?;
+        assert!(matches!(
+            panel.charge_config(),
+            TestConfiguration::ChargeConstantVoltage {
+                current_ma: 1500,
+                charging_timeout_min: 0,
+                absorption_timeout_min: 0,
+                ..
+            }
+        ));
+        panel.charging_timeout_min = 999;
+        panel.absorption_timeout_min = 30;
+        let restored: ControlPanel = serde_json::from_str(&serde_json::to_string(&panel)?)?;
+        assert!(matches!(
+            restored.charge_config(),
+            TestConfiguration::ChargeConstantVoltage {
+                charging_timeout_min: 999,
+                absorption_timeout_min: 30,
+                ..
+            }
+        ));
+        Ok(())
     }
 }

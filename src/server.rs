@@ -2431,6 +2431,10 @@ impl DeviceActor {
         self.expire_report_freshness(Instant::now());
         let prepared = self.controller.prepare_command(ApiCommand::Stop)?;
         self.controller.accept_stop_at(prepared, Instant::now());
+        self.write_stop(prepared)
+    }
+
+    fn write_stop(&mut self, prepared: PreparedCommand) -> Result<(), String> {
         self.send_command_frame(prepared)?;
         self.commit_written_command(prepared, None)?;
         self.sync_controller_state();
@@ -2663,7 +2667,16 @@ impl DeviceActor {
         // timeout-driven action, using the same explicit time seam in tests.
         let now = now.max(Instant::now());
         self.expire_report_freshness(now);
-        if let Some(minutes) = self.controller.next_timer_sync_at(now)
+        // A charge cutoff ends the physical step, not the cycle reservation.
+        // Only later device reports can complete the step and settle it.
+        if let Some(stop) = self.controller.prepare_charge_timeout(now) {
+            if let Err(error) = self.write_stop(stop) {
+                log::error!("charge timeout Stop failed: {error}");
+            }
+            if let Err(error) = self.persist_and_publish() {
+                log::error!("failed to persist charge timeout: {error}");
+            }
+        } else if let Some(minutes) = self.controller.next_timer_sync_at(now)
             && let Err(error) =
                 self.send_frame_with_recovery(OutboundFrame::TimerSync(minutes), None)
         {
@@ -2753,8 +2766,13 @@ impl DeviceActor {
         let Some(config) = self.controller.test().config else {
             return;
         };
-        let voltage =
-            4200_u16.saturating_sub(u16::try_from(self.mock_sample_number / 5).unwrap_or(u16::MAX));
+        let voltage = match config {
+            // The mock has no electrochemical model. Report CV at target so
+            // absorption can be exercised even above the default idle voltage.
+            TestConfiguration::ChargeConstantVoltage { voltage_mv, .. } => voltage_mv,
+            _ => 4200_u16
+                .saturating_sub(u16::try_from(self.mock_sample_number / 5).unwrap_or(u16::MAX)),
+        };
         let capacity = u16::try_from(self.mock_sample_number / 3).unwrap_or(u16::MAX);
         self.record_report_with_source(
             config.mode(),
@@ -5310,6 +5328,50 @@ mod tests {
             .calibrate(CalibrationCommand::CurrentHigh(2000))
             .expect("stage high current");
         assert!(actor.calibrate(CalibrationCommand::Confirm).is_err());
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[test]
+    fn charge_timeout_write_failure_interrupts_without_starting_next_step() {
+        let (mut actor, directory) = mock_actor("charge-timeout-failure");
+        confirm_inactive(&mut actor);
+        let charge = crate::core::CycleStep::Device {
+            config: TestConfiguration::ChargeConstantVoltage {
+                current_ma: 900,
+                voltage_mv: 14400,
+                cutoff_current_ma: 100,
+                charging_timeout_min: 0,
+                absorption_timeout_min: 1,
+            },
+            completion: crate::core::CycleStepCompletion::Hardware,
+        };
+        actor
+            .start_cycle(unnamed_cycle(cycle_recipe(vec![charge, device_step()], 1)))
+            .expect("start charge");
+        let start = Instant::now();
+        let report = DeviceReport {
+            mode: device::DeviceMode::ChargeConstantVoltage,
+            state: ReportState::Active,
+            voltage_mv: 14400,
+            current_ma: 420,
+            capacity_mah: 5,
+            model: "EBC-MOCK".into(),
+            firmware_version: None,
+        };
+        for second in (0..=60).step_by(5) {
+            actor.record_device_report_at(&report, true, start + Duration::from_secs(second));
+        }
+        actor.sent_frames.clear();
+        inject_write_failure(&mut actor);
+        actor.tick_at(start + Duration::from_secs(60));
+        assert!(matches!(
+            actor.sent_frames.as_slice(),
+            [OutboundFrame::Stop]
+        ));
+        assert_failed_transport(&actor);
+        assert_eq!(actor.snapshot.cycle.state, CycleState::Interrupted);
+        assert_eq!(actor.snapshot.test.state, TestState::RecoveredUncertain);
+        assert_eq!(actor.snapshot.cycle.step_index, 0);
         fs::remove_dir_all(directory).expect("remove test directory");
     }
 
