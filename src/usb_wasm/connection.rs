@@ -166,11 +166,9 @@ pub(super) async fn connect(device_index: usize) -> Result<UsbState, String> {
     let value = bounded(usb.get_devices(), "USB device enumeration")
         .await
         .map_err(|e| format!("Failed to get USB devices: {e:?}"))?;
-    let item = js_sys::Array::from(&value).get(device_index as u32);
-    if item.is_undefined() {
-        return Err(format!("No USB device at index {device_index}"));
-    }
-    let device: web_sys::UsbDevice = item.unchecked_into();
+    let device = super::ch340_devices(&value)
+        .nth(device_index)
+        .ok_or_else(|| format!("No CH340 device at index {device_index}"))?;
     if UNRETIRED.with(|devices| {
         devices
             .borrow()

@@ -30,6 +30,14 @@ pub fn is_remote_backend() -> bool {
     ) == crate::session::TransportMode::Remote
 }
 
+// Prior grants can include devices that cannot use our CH340 control transfers.
+fn ch340_devices(value: &wasm_bindgen::JsValue) -> impl Iterator<Item = web_sys::UsbDevice> {
+    js_sys::Array::from(value)
+        .into_iter()
+        .map(|item| item.unchecked_into::<web_sys::UsbDevice>())
+        .filter(|device| device.vendor_id() == crate::device::CH340_VENDOR_ID)
+}
+
 pub(super) async fn enumerate_devices(event_tx: &BackendEventSender) {
     let Some(window) = web_sys::window() else {
         return;
@@ -44,8 +52,7 @@ pub(super) async fn enumerate_devices(event_tx: &BackendEventSender) {
     match JsFuture::from(usb.get_devices()).await {
         Ok(value) => {
             let mut devices = Vec::new();
-            for item in js_sys::Array::from(&value) {
-                let device: web_sys::UsbDevice = item.unchecked_into();
+            for device in ch340_devices(&value) {
                 devices.push(UsbDeviceInfo {
                     product_name: device.product_name().unwrap_or_default(),
                     manufacturer_name: device.manufacturer_name().unwrap_or_default(),
@@ -79,7 +86,7 @@ pub fn request_device_access(event_tx: BackendEventSender) {
         return;
     }
     let filter = web_sys::UsbDeviceFilter::new();
-    filter.set_vendor_id(crate::device::VENDOR_ID);
+    filter.set_vendor_id(crate::device::CH340_VENDOR_ID);
     let options = web_sys::UsbDeviceRequestOptions::new(&[filter]);
     // Invoke requestDevice synchronously while the click's user activation is live.
     let promise = usb.request_device(&options);

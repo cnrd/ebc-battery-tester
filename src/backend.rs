@@ -126,6 +126,7 @@ pub(crate) enum DiagnosticDirection {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiagnosticEvent {
+    pub at: web_time::Instant,
     pub direction: DiagnosticDirection,
     pub label: String,
     pub raw_bytes: Vec<u8>,

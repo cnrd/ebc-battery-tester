@@ -156,7 +156,7 @@ impl eframe::App for MainApp {
     )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.about_window.poll();
-        self.session.consume_events(ui.ctx());
+        self.session.consume_events();
         // Repaint periodically for presentation only; backend housekeeping runs
         // independently of egui updates.
         ui.ctx()

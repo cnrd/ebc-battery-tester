@@ -401,6 +401,7 @@ impl HistoryWindow {
                     &history.samples,
                     run.config,
                     self.run_plot,
+                    None,
                     ui,
                 );
             });
@@ -474,6 +475,7 @@ impl HistoryWindow {
                     ("history_cycle", &cycle.execution_id),
                     &history.samples,
                     self.cycle_plot.metric,
+                    None,
                     ui,
                 );
             });

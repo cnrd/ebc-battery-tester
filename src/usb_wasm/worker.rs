@@ -46,6 +46,8 @@ pub(super) async fn local_backend_task(
     let mut out_endpoint_num: Option<u8> = None;
     let mut generation = 0_u64;
     let mut last_service = connection::ClockSample::now();
+    // Keep the deadline across input and command wakes, even on a busy device.
+    let mut tick = TimeoutFuture::new(BACKEND_TICK_MS).fuse();
 
     loop {
         let mut available = check_clock(&mut last_service, &mut backend);
@@ -69,8 +71,7 @@ pub(super) async fn local_backend_task(
         .await;
         let command = command_rx.next().fuse();
         let input = input_rx.next().fuse();
-        let tick = TimeoutFuture::new(BACKEND_TICK_MS).fuse();
-        futures::pin_mut!(command, input, tick);
+        futures::pin_mut!(command, input);
         futures::select! {
             command = command => {
                 let Some(command) = command else { break };
@@ -103,9 +104,9 @@ pub(super) async fn local_backend_task(
                             &mut stop_reading_tx,
                             &event_tx,
                         ).await;
-                        event_tx.send(outgoing(OutboundFrame::Connect(index)));
                         match connection::connect(index).await {
                             Ok(state) => {
+                                event_tx.send(outgoing(OutboundFrame::Connect(index)));
                                 let dev = state.device;
                                 out_endpoint_num = Some(state.out_endpoint_num);
                                 let (stop_tx, stop_rx) = oneshot::channel();
@@ -301,6 +302,7 @@ pub(super) async fn local_backend_task(
                 publish(&mut input_rx, available, &mut backend, &mut generation, &mut device, &mut out_endpoint_num, &mut stop_reading_tx, &event_tx).await;
             },
             () = tick => {
+                tick = TimeoutFuture::new(BACKEND_TICK_MS).fuse();
                 let mut available = check_clock(&mut last_service, &mut backend);
                 available.extend(reconcile_prefix(&mut input_rx, None, &mut backend, generation));
                 available.extend(check_clock(&mut last_service, &mut backend));
@@ -394,7 +396,6 @@ async fn disconnect_device(
             continue;
         }
         let frame = send.frame();
-        event_tx.send(outgoing(frame));
         let result = if let (Some(current), Some(endpoint)) = (device.as_ref(), *out_endpoint_num) {
             let result = match frame {
                 OutboundFrame::Stop => connection::stop(current, endpoint).await,
@@ -421,6 +422,8 @@ async fn disconnect_device(
                 }
                 *out_endpoint_num = None;
             }
+        } else {
+            event_tx.send(outgoing(frame));
         }
         for event in backend.finish_send(send, result).events {
             event_tx.send(event);
@@ -490,7 +493,6 @@ async fn publish(
             continue;
         }
         let frame = send.frame();
-        event_tx.send(outgoing(frame));
         let result = if let (Some(current), Some(endpoint)) = (device.as_ref(), *out_endpoint_num) {
             connection::send_frame(current, endpoint, frame)
                 .await
@@ -500,6 +502,8 @@ async fn publish(
         };
         if let Err(error) = &result {
             log::error!("Failed to send {frame:?}: {error}");
+        } else {
+            event_tx.send(outgoing(frame));
         }
         let failed = result.is_err();
         if !failed
@@ -580,6 +584,7 @@ async fn publish_events(
 
 fn outgoing(frame: OutboundFrame) -> BackendEvent {
     BackendEvent::Diagnostic(DiagnosticEvent {
+        at: web_time::Instant::now(),
         direction: DiagnosticDirection::Out,
         label: format!("{frame:?}"),
         raw_bytes: <[u8; OUTBOUND_FRAME_SIZE]>::from(frame).to_vec(),

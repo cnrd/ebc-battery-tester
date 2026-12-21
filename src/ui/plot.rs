@@ -124,6 +124,7 @@ pub(crate) fn ui(session: &DeviceSession, ui: &mut egui::Ui) {
                 ),
                 &session.cycle_samples,
                 options.metric,
+                Some(live_legend()),
                 ui,
             );
         }
@@ -142,6 +143,7 @@ pub(crate) fn ui(session: &DeviceSession, ui: &mut egui::Ui) {
                 &session.samples,
                 session.current_test_config,
                 options,
+                Some(live_legend()),
                 ui,
             );
         }
@@ -229,11 +231,18 @@ fn physical_tooltip(sample: &Sample) -> String {
     )
 }
 
+fn live_legend() -> Legend {
+    Legend::default()
+        .position(egui_plot::Corner::LeftTop)
+        .title("Live Data")
+}
+
 pub(crate) fn physical_samples_plot(
     id: impl std::hash::Hash,
     samples: &[Sample],
     config: Option<TestConfiguration>,
     options: PlotOptions,
+    legend: Option<Legend>,
     ui: &mut egui::Ui,
 ) {
     if samples.is_empty() {
@@ -263,7 +272,7 @@ pub(crate) fn physical_samples_plot(
         options.metric.label(),
         options.x_axis == PhysicalXAxis::Time,
         label_formatter,
-        !references.is_empty(),
+        legend.or_else(|| (!references.is_empty()).then(Legend::default)),
         ui,
         |plot_ui| {
             plot_ui.line(Line::new("run", points).name(options.metric.label()));
@@ -294,6 +303,7 @@ pub(crate) fn cycle_samples_plot(
     id: impl std::hash::Hash,
     samples: &[CycleSample],
     metric: PlotMetric,
+    legend: Option<Legend>,
     ui: &mut egui::Ui,
 ) {
     if samples.is_empty() {
@@ -342,7 +352,7 @@ pub(crate) fn cycle_samples_plot(
         metric.label(),
         true,
         label_formatter,
-        false,
+        legend,
         ui,
         |plot_ui| plot_ui.line(Line::new("cycle", points).name(metric.label())),
     );
@@ -389,7 +399,7 @@ pub(crate) fn comparison_plot(
         options.metric.label(),
         options.x_axis == PhysicalXAxis::Time,
         label_formatter,
-        true,
+        Some(Legend::default()),
         ui,
         |plot_ui| {
             for run in runs {
@@ -411,7 +421,7 @@ fn graph(
     y_label: &str,
     time_axis: bool,
     label_formatter: impl Fn(&str, &PlotPoint) -> String,
-    show_legend: bool,
+    legend: Option<Legend>,
     ui: &mut egui::Ui,
     draw: impl FnOnce(&mut egui_plot::PlotUi<'_>),
 ) {
@@ -423,8 +433,8 @@ fn graph(
         .label_formatter(label_formatter)
         .custom_x_axes(vec![x])
         .custom_y_axes(vec![AxisHints::new_y().label(y_label)]);
-    if show_legend {
-        plot = plot.legend(Legend::default());
+    if let Some(legend) = legend {
+        plot = plot.legend(legend);
     }
     plot.show(ui, draw);
 }
