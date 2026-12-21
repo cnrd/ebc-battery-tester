@@ -6,7 +6,8 @@ use crate::core::{
     ApiCommand, CalibrationCommand, Capabilities, DeviceState, Sample, TestConfiguration,
     TestState, TestStatus,
 };
-use crate::device::{self, DeviceMode, ModeReportState, OutboundFrame};
+use crate::device::{DeviceMode, ModeReportState, OutboundFrame};
+use crate::timer_sync::TimerSync;
 
 const CAPACITY_MODULUS_MAH: u64 = 57_600;
 const CAPACITY_WRAP_HIGH_WATER: u16 = 43_200;
@@ -172,63 +173,6 @@ impl CalibrationStaging {
     }
 }
 
-struct TestClock {
-    running_since: Option<Instant>,
-    accumulated: Duration,
-    last_sync_minute: u64,
-}
-
-impl TestClock {
-    fn new(elapsed_seconds: u64) -> Self {
-        Self {
-            running_since: None,
-            accumulated: Duration::from_secs(elapsed_seconds),
-            last_sync_minute: elapsed_seconds / 60,
-        }
-    }
-
-    fn start_fresh(&mut self) {
-        self.running_since = None;
-        self.accumulated = Duration::ZERO;
-        self.last_sync_minute = 0;
-    }
-
-    fn resume(&mut self, now: Instant) {
-        if self.running_since.is_none() {
-            self.running_since = Some(now);
-        }
-    }
-
-    fn stop(&mut self, now: Instant) {
-        if let Some(started) = self.running_since.take() {
-            self.accumulated += now.saturating_duration_since(started);
-        }
-    }
-
-    #[cfg(test)]
-    fn replace(&mut self, elapsed_seconds: u64, running: bool) {
-        self.accumulated = Duration::from_secs(elapsed_seconds);
-        self.running_since = running.then(Instant::now);
-        self.last_sync_minute = elapsed_seconds / 60;
-    }
-
-    fn elapsed(&self, now: Instant) -> Duration {
-        self.running_since.map_or(self.accumulated, |started| {
-            self.accumulated + now.saturating_duration_since(started)
-        })
-    }
-
-    fn next_timer_sync(&mut self, now: Instant) -> Option<u16> {
-        let minute = self.elapsed(now).as_secs() / 60;
-        if self.running_since.is_some() && minute > self.last_sync_minute {
-            self.last_sync_minute = minute;
-            (minute <= u64::from(device::MAX_TIMER_SYNC_MINUTES)).then_some(minute as u16)
-        } else {
-            None
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct EnergyReading {
     elapsed_seconds: f64,
@@ -367,7 +311,7 @@ pub struct TestController {
     acquisition_deadline: Option<Instant>,
     resume_capacity_baseline: Option<u16>,
     calibration_staging: CalibrationStaging,
-    clock: TestClock,
+    clock: TimerSync,
     energy: EnergyAccumulator,
     capacity: CapacityAccumulator,
 }
@@ -483,7 +427,7 @@ impl TestController {
         Self {
             mode,
             connected: false,
-            clock: TestClock::new(test.elapsed_seconds),
+            clock: TimerSync::new(test.elapsed_seconds),
             energy: EnergyAccumulator::from_state(&test, None),
             capacity: CapacityAccumulator::from_state(&device, &test, last_sample),
             device,
@@ -1447,9 +1391,9 @@ impl TestController {
         self.test.elapsed_seconds = self.clock.elapsed(now).as_secs();
     }
 
-    #[cfg(all(test, feature = "gui"))]
+    #[cfg(test)]
     pub(crate) fn set_elapsed_for_test(&mut self, seconds: u64) {
-        self.clock.accumulated = Duration::from_secs(seconds);
+        self.clock.set_accumulated_for_test(seconds);
     }
 
     fn stop_is_deduplicated_at(&self, now: Instant) -> bool {
@@ -1547,6 +1491,7 @@ pub fn test_frame(config: &TestConfiguration, resume: bool) -> OutboundFrame {
 #[expect(clippy::expect_used, reason = "controller tests should fail fast")]
 mod tests {
     use super::*;
+    use crate::device;
 
     #[test]
     fn continue_segments_reconnect_wrap_and_reset_without_importing_raw_history() {
@@ -2756,7 +2701,7 @@ mod tests {
         controller.report_at(report(ReportState::Idle, 0), t0);
         commit_at(&mut controller, ApiCommand::Start(config()), t0);
         controller.report_at(report(ReportState::Active, 0), t0);
-        controller.clock.accumulated = Duration::from_secs(49);
+        controller.set_elapsed_for_test(49);
         assert_eq!(
             controller.next_timer_sync_at(t0 + Duration::from_secs(9)),
             None
@@ -2830,7 +2775,7 @@ mod tests {
         commit(&mut controller, ApiCommand::Start(config()));
         assert_eq!(controller.next_timer_sync(), None);
         controller.report(report(ReportState::Active, 1));
-        controller.clock.accumulated = Duration::from_secs(60);
+        controller.set_elapsed_for_test(60);
         assert_eq!(controller.next_timer_sync(), Some(1));
         controller.invalidate_for_gap("gap");
         assert_eq!(controller.test.state, TestState::RecoveredUncertain);
@@ -2906,40 +2851,17 @@ mod tests {
     }
 
     #[test]
-    fn timer_sync_counts_running_minutes_across_a_long_pause_and_resets_on_start() {
-        let mut clock = TestClock::new(0);
-        let start = Instant::now();
-        clock.resume(start);
-        let at = |s| start + Duration::from_secs(s);
-        assert_eq!(clock.next_timer_sync(at(59)), None);
-        assert_eq!(clock.next_timer_sync(at(60)), Some(1));
-        assert_eq!(clock.next_timer_sync(at(90)), None);
-        clock.stop(at(90));
-        let resumed = 90 + 2 * 3600;
-        assert_eq!(clock.next_timer_sync(at(resumed)), None);
-        clock.resume(at(resumed));
-        assert_eq!(clock.next_timer_sync(at(resumed + 29)), None);
-        assert_eq!(clock.next_timer_sync(at(resumed + 30)), Some(2));
-        assert_eq!(clock.next_timer_sync(at(resumed + 150)), Some(4));
-        clock.stop(at(resumed + 150));
-        clock.start_fresh();
-        clock.resume(at(resumed + 160));
-        assert_eq!(clock.next_timer_sync(at(resumed + 219)), None);
-        assert_eq!(clock.next_timer_sync(at(resumed + 220)), Some(1));
-    }
-
-    #[test]
     fn timer_sync_stops_at_canonical_bound() {
         let mut controller = controller();
         commit(&mut controller, ApiCommand::Start(config()));
         controller.report(report(ReportState::Active, 1));
-        controller.clock.accumulated =
-            Duration::from_secs(u64::from(device::MAX_TIMER_SYNC_MINUTES) * 60);
+        let limit = u64::from(device::MAX_TIMER_SYNC_MINUTES) * 60;
+        controller.set_elapsed_for_test(limit);
         assert_eq!(
             controller.next_timer_sync(),
             Some(device::MAX_TIMER_SYNC_MINUTES)
         );
-        controller.clock.accumulated += Duration::from_secs(60);
+        controller.set_elapsed_for_test(limit + 60);
         assert_eq!(controller.next_timer_sync(), None);
     }
 
@@ -3016,7 +2938,7 @@ mod tests {
         commit(&mut controller, ApiCommand::Start(config()));
         let (_, owned) = controller.report(report(ReportState::Active, 10));
         assert!(owned.is_some());
-        controller.clock.accumulated = Duration::from_secs(49);
+        controller.set_elapsed_for_test(49);
         controller.update_elapsed();
         let owned_elapsed = controller.test.elapsed_seconds;
         let owned_capacity = controller.test.capacity_mah;
@@ -3083,7 +3005,7 @@ mod tests {
     fn stop_from_uncertain_state_preserves_last_owned_metrics() {
         let mut controller = controller();
         commit(&mut controller, ApiCommand::Start(config()));
-        controller.clock.accumulated = Duration::from_secs(49);
+        controller.set_elapsed_for_test(49);
         let (_, owned) = controller.report(report(ReportState::Active, 13));
         assert!(owned.is_some());
         let owned_elapsed = controller.test.elapsed_seconds;
