@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -175,7 +176,7 @@ test('m19 non-OCI labels are outside the platform comparison and tolerated', () 
 // m20-m22 CLI fixture tests, no registry access
 const DOCKER_STUB = '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$DOCKER_LOG"\nexit 0\n';
 const runCli = (fixture, args, extraEnv = {}) => {
-  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '../opencode'), 'check-manifest-cli-'));
+  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP || tmpdir()), 'check-manifest-cli-'));
   try {
     writeFileSync(join(dir, 'docker'), DOCKER_STUB, { mode: 0o755 });
     if (fixture) {

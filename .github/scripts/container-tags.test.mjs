@@ -16,7 +16,7 @@ for (const [ref, expected] of [
   test(ref, () => assert.deepEqual(containerTags(ref, sha), [...expected, `sha-${sha}`]));
 }
 test('reject development refs, malformed versions and short SHAs', () => {
-  for (const ref of ['refs/heads/wip', 'refs/pull/1/merge', 'refs/tags/v1', 'refs/tags/v01.2.3', 'refs/tags/v1.2.3-01', 'refs/tags/v1.2.3+build']) {
+  for (const ref of ['refs/heads/feature/example', 'refs/pull/1/merge', 'refs/tags/v1', 'refs/tags/v01.2.3', 'refs/tags/v1.2.3-01', 'refs/tags/v1.2.3+build']) {
     assert.throws(() => containerTags(ref, sha));
   }
   assert.throws(() => containerTags('refs/heads/main', '1234567'));

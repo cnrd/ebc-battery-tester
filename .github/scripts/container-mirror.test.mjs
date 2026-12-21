@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -9,7 +10,7 @@ const github = fileURLToPath(new URL('../', import.meta.url));
 const mirror = 'https://mirror.gcr.io';
 const buildkit = 'moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea';
 const fixture = fn => {
-  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '../opencode'), 'mirror-test-'));
+  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP || tmpdir()), 'mirror-test-'));
   try { fn(join(dir, 'daemon.json')); } finally { rmSync(dir, { recursive: true }); }
 };
 const configure = path => spawnSync('python3', [join(github, 'scripts/configure-docker-mirror.py'), path], { encoding: 'utf8' });

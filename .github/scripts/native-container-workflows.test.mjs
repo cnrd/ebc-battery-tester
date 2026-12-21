@@ -105,7 +105,7 @@ test('n08 channel aliases point at the attested digest by copy, with no platform
   assert.ok(!publish.includes('linux/amd64') && !publish.includes('linux/arm64'), 'platform strings belong to the platform workflow only');
 });
 
-// n09-n10 PR/fork/wip caller gate unchanged
+// Only the upstream repository can publish from main or release tags.
 test('n09 every publish job keeps the push-only repository trust gate', () => {
   for (const name of ['publish-amd64', 'publish-arm64', 'publish']) {
     assert.match(job(publish, name), new RegExp(`if: ${GUARD.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} && \\(github\\.ref == 'refs/heads/main' \\|\\| startsWith\\(github\\.ref, 'refs/tags/v'\\)\\)`));

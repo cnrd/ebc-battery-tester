@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const sha = '1234567890abcdef1234567890abcdef12345678';
 test('exact image revision guard fails closed except for a missing manifest', () => {
-  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '../opencode'), 'image-guard-test-'));
+  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP || tmpdir()), 'image-guard-test-'));
   try {
     writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
 if [ -n "$MOCK_ERROR" ]; then printf '%s\\n' "$MOCK_ERROR" >&2; exit 1; fi

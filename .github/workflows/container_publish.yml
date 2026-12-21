@@ -29,7 +29,7 @@ jobs:
       arch: arm64
 
   publish:
-    # Defense in depth: callers cannot enable publication for PRs, forks or wip.
+    # Callers cannot enable publication for PRs, forks or feature branches.
     if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [publish-amd64, publish-arm64]
     runs-on: ubuntu-24.04

@@ -78,7 +78,7 @@ export default async ({ page, context = {} }) => {
   const count = (r, code) => r.writes.filter(w => w.bytes[1] === code).length;
   async function setup(observe = true) {
      currentState = undefined;
-    await page.goto(context.url ?? 'http://host.containers.internal:18332/', { waitUntil: 'networkidle0' });
+    await page.goto(context.url, { waitUntil: 'networkidle0' });
     await page.waitForFunction(() => window.wasmBindings?.boundary_start);
     await page.evaluate(() => wasmBindings.boundary_start());
     await command('connect');

@@ -13,7 +13,7 @@ hardware obeyed a command; documentation-only changes need no repeated battery t
 
 ```sh
 cargo build --locked --no-default-features --features server --bin ebc-server
-python tests/physical_authority.py target/debug/ebc-server <new-scratch-directory>
+python tests/physical_authority.py target/debug/ebc-server "$(mktemp -d)/pty"
 ```
 
 This starts the actual server against Linux PTYs and uses real HTTP commands and
@@ -37,12 +37,12 @@ exercise receipt-age equality, parsed firmware sampling, and connection generati
 ## Browser WebUSB worker
 
 ```sh
-python tests/webusb/prepare.py <new-scratch-source>
-# From that scratch source (uses the repository's .cargo configuration):
-EBC_WASM_DEFAULT_TRANSPORT=remote trunk build --locked --dist <scratch-dist>
-# From the source repository:
+scratch="$(mktemp -d)"
+python tests/webusb/prepare.py "$scratch/source"
+(cd "$scratch/source" && EBC_WASM_DEFAULT_TRANSPORT=remote trunk build --locked --dist "$scratch/dist")
 npm ci --prefix tests/webusb
-CHROME_PATH=<chromium-executable> node tests/webusb/run.mjs <scratch-dist>
+export CHROME_PATH="${CHROME_PATH:-$(command -v chromium)}"
+node tests/webusb/run.mjs "$scratch/dist"
 ```
 
 The preparation script copies source and appends a visibility-only adapter to the
@@ -60,9 +60,10 @@ entry points, never-settling output/open/close, resource retirement, and late
 completions. A separate wall-clock discontinuity veto exercises host clocks that
 exclude suspension; wall time never grants observation freshness. Captures retain
 the last published state without manufacturing a new event when nothing changed.
-`probe.mjs` can also run through Browserless using its `{page, context}` entry point
-(sections `queue`, `modes`, `conformance`, and `cv-timeout`). The auditor's real-time 11.2-second delay is rerun separately during
-release remediation; simulated clocks are not hardware or real tab-lifecycle proof.
+If Chromium is installed under another name, set `CHROME_PATH` to its executable.
+`probe.mjs` can also run through Browserless using its `{page, context}` entry point.
+Set `context.url` to the served test build URL reachable from that browser and
+`context.section` to `queue`, `modes`, `conformance`, or `cv-timeout`.
 
 ## CV timeout scenarios only
 
@@ -70,8 +71,8 @@ After preparing the server and browser builds above, run from the source reposit
 
 ```sh
 cargo test --all-features native_charge_timeout -- --ignored
-python tests/physical_authority.py target/debug/ebc-server ../opencode/cv-timeout-pty cv-timeout
-CHROME_PATH=/usr/bin/chromium node tests/webusb/run.mjs ../opencode/cv-timeout-dist cv-timeout
+python tests/physical_authority.py target/debug/ebc-server "$(mktemp -d)/cv-timeout-pty" cv-timeout
+node tests/webusb/run.mjs "$scratch/dist" cv-timeout
 ```
 
 Use a new PTY scratch path and the actual Chromium and scratch distribution paths.

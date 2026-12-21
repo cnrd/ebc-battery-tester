@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -153,7 +154,7 @@ printf 'git invoked: %s\\n' "$*" >> "$GIT_LOG"
 printf 'v1.99.0\\n'
 `;
 const runCli = (version, responses) => {
-  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '../opencode'), 'select-aliases-cli-'));
+  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP || tmpdir()), 'select-aliases-cli-'));
   try {
     writeFileSync(join(dir, 'docker'), DOCKER_STUB, { mode: 0o755 });
     writeFileSync(join(dir, 'git'), GIT_STUB, { mode: 0o755 });
@@ -207,7 +208,7 @@ for (const [name, version, responses, check] of cliCases) test(name, () => {
   } else assert.notEqual(result.status, 0, 'expected fail closed');
 });
 test('c45 prerelease CLI: exact+SHA only, zero docker or git calls', () => {
-  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '../opencode'), 'select-aliases-pre-'));
+  const dir = mkdtempSync(join(resolve(process.env.RUNNER_TEMP || tmpdir()), 'select-aliases-pre-'));
   try {
     writeFileSync(join(dir, 'docker'), DOCKER_STUB, { mode: 0o755 });
     writeFileSync(join(dir, 'git'), GIT_STUB, { mode: 0o755 });
