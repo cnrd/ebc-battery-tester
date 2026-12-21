@@ -7,10 +7,11 @@ directly in a WebUSB-capable browser.
 ```mermaid
 flowchart LR
     Browser[Browser / installed PWA] -->|same-origin HTTP + WebSocket| Server[ebc-server]
+    Desktop[Native desktop GUI] -->|HTTP + WebSocket| Server
+    Desktop -->|direct serial| Serial
     Server -->|serial, 9600 baud| Serial[CH340 or CP210x USB cable]
     Serial --> EBC[EBC-A20]
     Server --> Data[/data/session.json + samples.csv + runs/]
-    Desktop[Native desktop GUI] -->|serial directly| Serial
     WebUSB[Chromium direct WebUSB mode] -->|CH340 cable only| EBC
 ```
 
@@ -43,13 +44,15 @@ set `EBC_ALLOWED_ORIGIN` to one exact external origin.
 
 ### Native desktop
 
-The default Cargo feature builds the desktop GUI. It talks to the operating
-system serial port directly and is suitable when the computer remains attached.
-During orderly shutdown, closing the application attempts bounded Stop and
-Disconnect cleanup; host writes or transport retirement do not prove physical Stop.
+The desktop GUI offers two connection modes:
 
-The native app can also connect to an independent remote server using a manual
-URL or the **Discovered servers** list; see [LAN discovery](discovery.md).
+- **Local USB** — The app controls the tester through the computer's serial
+  port. On orderly shutdown it attempts to stop the test and disconnect.
+  Verify on the tester that current has fallen to zero.
+- **Remote server** — Enter the URL or choose a server from
+  [Discovered servers](discovery.md). The app uses HTTP and WebSocket to
+  communicate with `ebc-server`, which owns the serial port and continues
+  the test when you close the app.
 
 ### Direct WebUSB
 
