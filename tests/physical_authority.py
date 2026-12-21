@@ -9,7 +9,7 @@ import json
 import os
 import pathlib
 import select
-import socket
+import re
 import subprocess
 import sys
 import threading
@@ -41,29 +41,39 @@ class Rig:
         self.wire = bytearray()
         self.events = []
         self.alive = True
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        self.url = f"http://127.0.0.1:{port}/api"
-        env = dict(os.environ, EBC_SERIAL_PORT=os.ttyname(self.slave), EBC_HTTP_ADDR=f"127.0.0.1:{port}",
+        env = dict(os.environ, EBC_SERIAL_PORT=os.ttyname(self.slave), EBC_HTTP_ADDR="127.0.0.1:0",
+                   RUST_LOG="info",
                    EBC_DATA_DIR=str(directory / "data"), EBC_STATIC_DIR=str(directory), EBC_MDNS="false", EBC_MOCK="false")
         self.binary, self.env = binary, env
         self.log = (directory / "server.log").open("wb")
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
-        self.process = subprocess.Popen([binary], env=env, stdout=self.log, stderr=self.log)
+        self.process = None
         try:
-            for _ in range(100):
-                try:
-                    self.status()
-                    time.sleep(.1)
-                    return
-                except (OSError, urllib.error.URLError):
-                    time.sleep(.05)
-            raise AssertionError("server did not start")
+            self.start_server()
+            time.sleep(.1)
         except BaseException:
             self.close()
             raise
+
+    def start_server(self):
+        # Let the server bind atomically. A port probed and released by the
+        # parent can be claimed by another parallel rig before the child starts.
+        with open(self.log.name, "rb") as startup:
+            startup.seek(0, os.SEEK_END)  # Ignore earlier launches on restart.
+            self.process = subprocess.Popen([self.binary], env=self.env, stdout=self.log, stderr=self.log)
+            output = bytearray()
+            for _ in range(100):
+                if self.process.poll() is not None:
+                    raise AssertionError(f"server exited during startup; see {self.log.name}")
+                output.extend(startup.read())
+                match = re.search(rb"ebc-server listening on (127\.0\.0\.1:\d+);", output)
+                if match:
+                    self.url = f"http://{match[1].decode()}/api"
+                    self.status()
+                    return
+                time.sleep(.05)
+            raise AssertionError(f"server did not report its address; see {self.log.name}")
 
     def read(self):
         while self.alive:
@@ -131,24 +141,17 @@ class Rig:
         self.process.terminate()
         self.process.wait(timeout=5)
         before = {command: self.count(command) for command in (1, 8, 17, 24, 33, 40)}
-        self.process = subprocess.Popen([self.binary], env=self.env, stdout=self.log, stderr=self.log)
-        for _ in range(100):
-            try:
-                self.status()
-                break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise AssertionError("server did not restart")
+        self.start_server()
         assert {command: self.count(command) for command in before} == before
 
     def close(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+        if self.process is not None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
         self.alive = False
         self.reader.join()
         os.close(self.master)
