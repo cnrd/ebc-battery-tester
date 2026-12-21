@@ -24,7 +24,7 @@ RUN EBC_WASM_DEFAULT_TRANSPORT=remote trunk build --locked --release
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
-LABEL org.opencontainers.image.source="https://github.com/cnrd/ebc-battery-tester" \
+LABEL org.opencontainers.image.source="https://github.com/Kazhuu/ebc-battery-tester" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Headless EBC Battery Tester server with remote browser UI"
 

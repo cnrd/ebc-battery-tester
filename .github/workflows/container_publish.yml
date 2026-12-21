@@ -7,11 +7,11 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/cnrd/ebc-battery-tester
+  IMAGE: ghcr.io/kazhuu/ebc-battery-tester
 
 jobs:
   publish-amd64:
-    if: github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
       packages: write
@@ -20,7 +20,7 @@ jobs:
       arch: amd64
 
   publish-arm64:
-    if: github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
       packages: write
@@ -30,7 +30,7 @@ jobs:
 
   publish:
     # Defense in depth: callers cannot enable publication for PRs, forks or wip.
-    if: github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [publish-amd64, publish-arm64]
     runs-on: ubuntu-24.04
     permissions:
@@ -68,7 +68,7 @@ jobs:
           flavor: latest=false
           tags: ${{ steps.policy.outputs.tags }}
           labels: |
-            org.opencontainers.image.source=https://github.com/cnrd/ebc-battery-tester
+            org.opencontainers.image.source=https://github.com/Kazhuu/ebc-battery-tester
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.policy.outputs.version }}
             org.opencontainers.image.licenses=MIT
@@ -146,7 +146,7 @@ jobs:
           docker buildx imagetools create "${TAG_ARGS[@]}" "$IMAGE@$DIGEST"
 
   release-aliases:
-    if: github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: publish
     runs-on: ubuntu-24.04
     permissions:

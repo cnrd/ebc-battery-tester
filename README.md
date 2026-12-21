@@ -4,8 +4,8 @@ Open-source software for controlling the **ZKETECH EBC-A20**. Charge and
 discharge batteries, automate a sequence of tests, and compare how much
 capacity different cells deliver under the same load.
 
-[Open the upstream web app](https://mauri.codes/ebc-battery-tester/) ·
-[Download for Windows or Linux](https://github.com/cnrd/ebc-battery-tester/releases) ·
+[Open the web app](https://mauri.codes/ebc-battery-tester/) ·
+[Download for Windows or Linux](https://github.com/Kazhuu/ebc-battery-tester/releases) ·
 [Run a server](docs/server.md) ·
 [Documentation](#documentation)
 
@@ -55,7 +55,7 @@ WebUSB supports CH340 only.
 
 ### Desktop app
 
-1. Download the [native application](https://github.com/cnrd/ebc-battery-tester/releases)
+1. Download the [native application](https://github.com/Kazhuu/ebc-battery-tester/releases)
    for your platform and plug in the tester.
 2. Launch the app, choose the tester's serial port under **USB Device**
    and click **Connect**. Use **Refresh** if you plugged it in after launch.
@@ -243,8 +243,7 @@ control, see the [software-only regression tests](tests/README.md).
 
 ## Acknowledgements and license
 
-This fork builds on [Mauri Mustonen's EBC Battery Tester](https://github.com/Kazhuu/ebc-battery-tester).
-The protocol work builds on the
+Created by Mauri Mustonen. The protocol work builds on the
 [EBC-A20 reverse-engineering article](https://pop.fsck.pl/hardware/zketech-ebc-a20.html)
 and the [WebUsbSerialTerminal CH340 implementation](https://github.com/selevo/WebUsbSerialTerminal/blob/main/serial.js).
 The project was [featured on Hackaday](https://hackaday.com/2026/06/18/battery-tester-gets-an-app-upgrade/).

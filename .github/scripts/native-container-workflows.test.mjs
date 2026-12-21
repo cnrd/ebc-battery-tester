@@ -37,7 +37,7 @@ const ascending = (yaml, needles, message) => {
   assert.ok(positions.every((p, i) => i === 0 || p > positions[i - 1]), message);
 };
 
-const GUARD = "github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push'";
+const GUARD = "github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push'";
 
 // n01-n04 explicit named native build jobs, no matrix, no output collision
 test('n01 publish declares explicit named publish-amd64 and publish-arm64 jobs delegating to the reusable platform workflow', () => {
@@ -147,7 +147,7 @@ test('n15 build caches are scoped per architecture', () => {
 test('n16 identical logical OCI metadata on both platforms including created, no implicit latest', () => {
   const meta = step(platform, 'OCI metadata (no implicit latest)');
   assert.match(meta, /flavor: latest=false/);
-  for (const label of ['source=https://github.com/cnrd/ebc-battery-tester', 'revision=${{ github.sha }}',
+  for (const label of ['source=https://github.com/Kazhuu/ebc-battery-tester', 'revision=${{ github.sha }}',
     'version=${{ steps.policy.outputs.version }}', 'created=${{ steps.policy.outputs.created }}',
     'licenses=MIT', 'description=Headless EBC Battery Tester server with remote browser UI'])
     assert.ok(meta.includes(label), `missing label ${label}`);

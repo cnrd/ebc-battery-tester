@@ -151,7 +151,7 @@ jobs:
     uses: ./.github/workflows/container_validate.yml
 
   container-publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'cnrd/ebc-battery-tester'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kazhuu/ebc-battery-tester'
     needs: [fmt, check, clippy, test, trunk-build, container-policy, docker-build]
     permissions:
       contents: read

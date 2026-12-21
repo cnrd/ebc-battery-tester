@@ -32,7 +32,7 @@ jobs:
     uses: ./.github/workflows/container_validate.yml
 
   container-publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cnrd/ebc-battery-tester'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'Kazhuu/ebc-battery-tester'
     needs: [validate, docker-build]
     permissions:
       contents: read

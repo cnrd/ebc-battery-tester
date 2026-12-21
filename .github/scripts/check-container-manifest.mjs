@@ -34,7 +34,7 @@ export function checkContainerManifest(manifest, configs, amd64Digest, arm64Dige
     throw new Error('Expected exactly amd64 and arm64 runtime configs');
   }
   const requiredLabels = {
-    'org.opencontainers.image.source': 'https://github.com/cnrd/ebc-battery-tester',
+    'org.opencontainers.image.source': 'https://github.com/Kazhuu/ebc-battery-tester',
     'org.opencontainers.image.revision': sha,
     'org.opencontainers.image.version': version,
     'org.opencontainers.image.licenses': 'MIT',

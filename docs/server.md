@@ -51,7 +51,7 @@ Run the container without a serial device, using a separate volume for simulated
 
 ```bash
 docker run --rm -p 127.0.0.1:8080:8080 -e EBC_MOCK=true \
-  -v ebc-mock:/data ghcr.io/cnrd/ebc-battery-tester:latest
+  -v ebc-mock:/data ghcr.io/kazhuu/ebc-battery-tester:latest
 ```
 
 If the mapped serial device exists, you can also use Compose. The

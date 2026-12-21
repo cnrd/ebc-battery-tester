@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { publishedVersion, compareStableVersions, selectReleaseAliases, inspectRegistryAlias } from './select-release-aliases.mjs';
 
-const IMAGE = 'ghcr.io/cnrd/ebc-battery-tester';
+const IMAGE = 'ghcr.io/kazhuu/ebc-battery-tester';
 const NEW = '1234567890abcdef1234567890abcdef12345678';
 const OLD = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 const VERSION = 'org.opencontainers.image.version';
@@ -238,7 +238,7 @@ test('c48 release-aliases job serializes alias writes after publish without main
   const yaml = readFileSync(script('../workflows/container_publish.yml'), 'utf8');
   const job = yaml.slice(yaml.indexOf('  release-aliases:\n'));
   assert.ok(job.length > 0);
-  assert.match(job, /if: github\.repository == 'cnrd\/ebc-battery-tester' && github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)/);
+  assert.match(job, /if: github\.repository == 'Kazhuu\/ebc-battery-tester' && github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   assert.ok(!job.includes('refs/heads/main'), 'main must not enter the serialized alias job');
   assert.match(job, /needs: publish/);
   assert.ok(yaml.indexOf('concurrency:', yaml.indexOf('  release-aliases:')) < yaml.indexOf('steps:', yaml.indexOf('  release-aliases:')));
@@ -292,5 +292,5 @@ test('major alias auth failure is actually reached and fails before emitting tag
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /Cannot inspect floating alias/);
-  assert.match(dockerLog, /inspect ghcr\.io\/cnrd\/ebc-battery-tester:1 --format/);
+  assert.match(dockerLog, /inspect ghcr\.io\/kazhuu\/ebc-battery-tester:1 --format/);
 });

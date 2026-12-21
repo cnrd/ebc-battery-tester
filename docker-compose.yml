@@ -1,6 +1,6 @@
 services:
   ebc-battery-tester:
-    image: ${EBC_IMAGE:-ghcr.io/cnrd/ebc-battery-tester:latest}
+    image: ${EBC_IMAGE:-ghcr.io/kazhuu/ebc-battery-tester:latest}
     user: "${PUID:-99}:${PGID:-100}"
     group_add:
       - "${SERIAL_GID:-20}"

@@ -14,12 +14,12 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/cnrd/ebc-battery-tester
+  IMAGE: ghcr.io/kazhuu/ebc-battery-tester
 
 jobs:
   platform:
     # Keep the trust boundary even if another caller reuses this workflow.
-    if: github.repository == 'cnrd/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'Kazhuu/ebc-battery-tester' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     permissions:
       contents: read
@@ -64,7 +64,7 @@ jobs:
           flavor: latest=false
           tags: ${{ steps.policy.outputs.tags }}
           labels: |
-            org.opencontainers.image.source=https://github.com/cnrd/ebc-battery-tester
+            org.opencontainers.image.source=https://github.com/Kazhuu/ebc-battery-tester
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.policy.outputs.version }}
             org.opencontainers.image.created=${{ steps.policy.outputs.created }}

@@ -1,7 +1,7 @@
 # Docker
 
 To run this checkout, [build a local image](#local-source-build). The
-examples below use `ghcr.io/cnrd/ebc-battery-tester` when available.
+examples below use `ghcr.io/kazhuu/ebc-battery-tester` when available.
 
 Use a trusted network: the published port allows hardware control without
 authentication. See [reverse proxy and access control](configuration.md#reverse-proxy-and-access-control).
@@ -10,14 +10,14 @@ Check the serial path and create a writable data directory before starting.
 Pull and run the published image:
 
 ```bash
-docker pull ghcr.io/cnrd/ebc-battery-tester:latest
+docker pull ghcr.io/kazhuu/ebc-battery-tester:latest
 docker run -d --name ebc-battery-tester \
   --restart unless-stopped \
   --device /dev/ttyUSB0:/dev/ttyUSB0 \
   --group-add "$(stat -c '%g' /dev/ttyUSB0)" \
   -p 8080:8080 \
   -v /srv/ebc-battery-tester:/data \
-  ghcr.io/cnrd/ebc-battery-tester:latest
+  ghcr.io/kazhuu/ebc-battery-tester:latest
 ```
 
 Open `http://SERVER:8080/`. The image compiles the server without GUI/X11
@@ -29,16 +29,15 @@ the server binary itself.
 ## Docker Compose
 
 `docker-compose.yml` consumes the published image without compiling from source.
-This fork defaults to UID/GID `99:100`, port `8080`, device `/dev/ttyUSB0`,
-and `/mnt/cache/appdata/ebc-battery-tester` on Unraid. To use a local directory
-on Linux, create the data directory
+The defaults are UID/GID `1000:1000`, port `8080`, device `/dev/ttyUSB0`,
+and `./data` beside the Compose file. On Linux, create the data directory
 as your regular user before starting the container so Docker doesn't create
 it as root. Run these commands from the repository root:
 
 ```bash
 mkdir -p ./data
 docker compose pull
-EBC_DATA_PATH=./data PUID="$(id -u)" PGID="$(id -g)" SERIAL_GID="$(stat -Lc '%g' /dev/ttyUSB0)" \
+PUID="$(id -u)" PGID="$(id -g)" SERIAL_GID="$(stat -Lc '%g' /dev/ttyUSB0)" \
   docker compose up -d
 ```
 

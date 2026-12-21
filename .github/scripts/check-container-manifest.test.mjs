@@ -23,7 +23,7 @@ const indexManifest = (amd = descriptor(AMD, 'amd64'), arm = descriptor(ARM, 'ar
 });
 
 const labels = (version = VERSION, revision = SHA, extra = {}) => ({
-  [`${OCI}source`]: 'https://github.com/cnrd/ebc-battery-tester',
+  [`${OCI}source`]: 'https://github.com/Kazhuu/ebc-battery-tester',
   [`${OCI}revision`]: revision,
   [`${OCI}version`]: version,
   [`${OCI}created`]: '2026-10-03T00:00:00+00:00',
