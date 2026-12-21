@@ -457,16 +457,7 @@ impl HistoryWindow {
             if let Some(recipe) = &cycle.recipe {
                 ui.label(format!("{} repeats", recipe.repeat_count));
                 for (index, step) in recipe.steps.iter().enumerate() {
-                    ui.label(format!(
-                        "Step {}: {}",
-                        index + 1,
-                        match step {
-                            CycleStep::Device { config, .. } =>
-                                format!("{} · hardware completion", configuration(*config)),
-                            CycleStep::Rest { duration_seconds } =>
-                                format!("Rest {}", format_duration(*duration_seconds as f64)),
-                        }
-                    ));
+                    ui.label(format!("Step {}: {}", index + 1, step_description(step)));
                 }
             } else {
                 ui.label("Recipe snapshot unavailable for this legacy execution");
@@ -958,6 +949,21 @@ fn cycle_metrics(cycle: &CycleSummary, ui: &mut egui::Ui) {
     }
 }
 
+fn step_description(step: &CycleStep) -> String {
+    match step {
+        CycleStep::Device {
+            config: config @ TestConfiguration::ChargeConstantVoltage { .. },
+            ..
+        } => configuration(*config),
+        CycleStep::Device { config, .. } => {
+            format!("{} · hardware completion", configuration(*config))
+        }
+        CycleStep::Rest { duration_seconds } => {
+            format!("Rest {}", format_duration(*duration_seconds as f64))
+        }
+    }
+}
+
 fn configuration(config: TestConfiguration) -> String {
     match config {
         TestConfiguration::DischargeConstantCurrent {
@@ -981,12 +987,18 @@ fn configuration(config: TestConfiguration) -> String {
             current_ma,
             voltage_mv,
             cutoff_current_ma,
+            charging_timeout_min,
+            absorption_timeout_min,
         } => {
             format!(
-                "CV charge · {:.3} A / {:.3} V · cutoff {:.3} A",
+                "CV charge · {:.3} A / {:.3} V · cutoff {:.3} A · {}",
                 f64::from(current_ma) / 1000.0,
                 f64::from(voltage_mv) / 1000.0,
-                f64::from(cutoff_current_ma) / 1000.0
+                f64::from(cutoff_current_ma) / 1000.0,
+                super::control_panel::charge_timeout_summary(
+                    charging_timeout_min,
+                    absorption_timeout_min
+                )
             )
         }
     }
@@ -1000,6 +1012,19 @@ fn configuration(config: TestConfiguration) -> String {
 mod tests {
     use super::*;
     use crate::core::{CycleRunContext, SavedRecipeReference};
+
+    #[test]
+    fn charge_configuration_distinguishes_disabled_and_enabled_timeouts() {
+        let text = configuration(TestConfiguration::ChargeConstantVoltage {
+            current_ma: 1000,
+            voltage_mv: 4200,
+            cutoff_current_ma: 100,
+            charging_timeout_min: 0,
+            absorption_timeout_min: 20,
+        });
+        assert!(text.contains("Charging timeout: disabled"));
+        assert!(text.contains("Absorption timeout: 20 min"));
+    }
 
     fn run(id: &str, name: Option<&str>, cycle: Option<CycleRunContext>) -> RunSummary {
         let mut run: RunSummary = serde_json::from_value(serde_json::json!({"id":id,"archived_at_utc":"now","state":"completed","elapsed_seconds":1,"sample_count":0})).expect("run");

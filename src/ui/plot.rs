@@ -516,6 +516,8 @@ mod tests {
             current_ma: 3000,
             voltage_mv: 4200,
             cutoff_current_ma: 100,
+            charging_timeout_min: 0,
+            absorption_timeout_min: 0,
         };
         assert_eq!(reference_lines(cc, PlotMetric::Voltage)[0].value, 3.0);
         assert_eq!(reference_lines(cc, PlotMetric::Current)[0].value, 2.0);

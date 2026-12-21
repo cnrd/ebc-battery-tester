@@ -5,6 +5,11 @@ import puppeteer from 'puppeteer-core';
 import probe from './probe.mjs';
 
 const dist = path.resolve(process.argv[2]);
+const sections = ['queue', 'modes', 'conformance', 'cv-timeout'];
+const selected = process.argv.slice(3);
+for (const name of selected) {
+  if (!sections.includes(name)) throw new Error(`Unknown WebUSB section: ${name}`);
+}
 const server = http.createServer(async (req, res) => {
   try {
     const relative = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
@@ -22,7 +27,7 @@ let browser;
 try {
   // Hosted CI has no physical GPU; allow Chromium's software WebGL renderer.
   browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
-  for (const section of ['queue', 'modes', 'conformance']) {
+  for (const section of selected.length ? selected : sections) {
     const page = await browser.newPage();
     try {
       const result = await probe({ page, context: { section, url: `http://127.0.0.1:${server.address().port}/` } });

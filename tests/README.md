@@ -61,5 +61,25 @@ completions. A separate wall-clock discontinuity veto exercises host clocks that
 exclude suspension; wall time never grants observation freshness. Captures retain
 the last published state without manufacturing a new event when nothing changed.
 `probe.mjs` can also run through Browserless using its `{page, context}` entry point
-(sections `queue`, `modes`, and `conformance`). The auditor's real-time 11.2-second delay is rerun separately during
+(sections `queue`, `modes`, `conformance`, and `cv-timeout`). The auditor's real-time 11.2-second delay is rerun separately during
 release remediation; simulated clocks are not hardware or real tab-lifecycle proof.
+
+## CV timeout scenarios only
+
+After preparing the server and browser builds above, run from the source repository:
+
+```sh
+cargo test --all-features native_charge_timeout -- --ignored
+python tests/physical_authority.py target/debug/ebc-server ../opencode/cv-timeout-pty cv-timeout
+CHROME_PATH=/usr/bin/chromium node tests/webusb/run.mjs ../opencode/cv-timeout-dist cv-timeout
+```
+
+Use a new PTY scratch path and the actual Chromium and scratch distribution paths.
+Both full suites also include these cases. Each enables one CV timeout at one minute
+and disables the other with zero. Fresh 4,000 mV Active reports stay below the
+charging case's target and reach the absorption case's target. The fixtures check
+the Stop frame, then require CV Idle with retained current to hold the recipe in
+Settling until a later zero-current report allows CC Start. The PTY cases run in
+parallel for about one minute; WebUSB uses the controlled clock. The separate
+native PTY test takes a real minute and checks that a manual absorption cutoff
+writes Stop instead of TimerSync and requires inactive confirmation.

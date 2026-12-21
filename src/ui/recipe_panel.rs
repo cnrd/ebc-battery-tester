@@ -1,3 +1,4 @@
+use super::control_panel::{CHARGE_TIMEOUT_HELP, charge_timeout_rows};
 use crate::core::{
     CreateSavedRecipeRequest, CycleRecipe, CycleState, CycleStep, CycleStepCompletion,
     DeleteSavedRecipeRequest, RECIPE_EXPORT_FORMAT, RECIPE_EXPORT_VERSION, RecipeExport,
@@ -89,6 +90,10 @@ enum StepDraft {
         current_ma: u16,
         voltage_mv: u16,
         cutoff_current_ma: u16,
+        #[serde(default)]
+        charging_timeout_min: u16,
+        #[serde(default)]
+        absorption_timeout_min: u16,
     },
     Rest {
         duration_seconds: u64,
@@ -131,10 +136,14 @@ impl StepDraft {
                     current_ma,
                     voltage_mv,
                     cutoff_current_ma,
+                    charging_timeout_min,
+                    absorption_timeout_min,
                 } => Self::ChargeConstantVoltage {
                     current_ma,
                     voltage_mv,
                     cutoff_current_ma,
+                    charging_timeout_min,
+                    absorption_timeout_min,
                 },
             },
             CycleStep::Rest { duration_seconds } => Self::Rest {
@@ -167,6 +176,8 @@ impl StepDraft {
                 current_ma: 1_000,
                 voltage_mv: 4_200,
                 cutoff_current_ma: 100,
+                charging_timeout_min: 0,
+                absorption_timeout_min: 0,
             },
             _ => Self::Rest {
                 duration_seconds: 600,
@@ -214,11 +225,15 @@ impl StepDraft {
                 current_ma,
                 voltage_mv,
                 cutoff_current_ma,
+                charging_timeout_min,
+                absorption_timeout_min,
             } => CycleStep::Device {
                 config: TestConfiguration::ChargeConstantVoltage {
                     current_ma,
                     voltage_mv,
                     cutoff_current_ma,
+                    charging_timeout_min,
+                    absorption_timeout_min,
                 },
                 completion,
             },
@@ -285,6 +300,8 @@ impl StepDraft {
                 current_ma,
                 voltage_mv,
                 cutoff_current_ma,
+                charging_timeout_min,
+                absorption_timeout_min,
             } => {
                 milli_value(
                     ui,
@@ -307,6 +324,7 @@ impl StepDraft {
                     device::MIN_CHARGE_CUTOFF_CURRENT_MA..=device::MAX_CHARGE_CUTOFF_CURRENT_MA,
                     " mA",
                 );
+                charge_timeout_rows(ui, charging_timeout_min, absorption_timeout_min);
             }
             Self::Rest { duration_seconds } => {
                 ui.label("Duration");
@@ -314,6 +332,9 @@ impl StepDraft {
                 ui.end_row();
             }
         });
+        if matches!(self, Self::ChargeConstantVoltage { .. }) {
+            ui.weak(CHARGE_TIMEOUT_HELP);
+        }
     }
 }
 
@@ -961,6 +982,46 @@ fn step_label(step: &CycleStep) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_charge_draft_defaults_to_disabled_timeouts() -> serde_json::Result<()> {
+        let draft: StepDraft = serde_json::from_str(
+            r#"{"ChargeConstantVoltage":{"current_ma":1000,"voltage_mv":4200,"cutoff_current_ma":100}}"#,
+        )?;
+        let mut new_step = StepDraft::default();
+        new_step.set_kind(2);
+        assert_eq!(draft.step(), new_step.step());
+        assert!(matches!(
+            draft,
+            StepDraft::ChargeConstantVoltage {
+                charging_timeout_min: 0,
+                absorption_timeout_min: 0,
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn charge_step_timeouts_survive_loading_and_persisting_draft() -> serde_json::Result<()> {
+        let step = CycleStep::Device {
+            config: TestConfiguration::ChargeConstantVoltage {
+                current_ma: 1000,
+                voltage_mv: 4200,
+                cutoff_current_ma: 100,
+                charging_timeout_min: 120,
+                absorption_timeout_min: 15,
+            },
+            completion: CycleStepCompletion::Hardware,
+        };
+        let panel = RecipePanel {
+            steps: vec![StepDraft::from_step(&step)],
+            ..RecipePanel::default()
+        };
+        let restored: RecipePanel = serde_json::from_str(&serde_json::to_string(&panel)?)?;
+        assert_eq!(restored.recipe().steps, vec![step]);
+        Ok(())
+    }
 
     fn saved(id: &str, name: &str, revision: u64, recipe: CycleRecipe) -> SavedRecipe {
         SavedRecipe {

@@ -630,6 +630,58 @@ mod tests {
         thread.join().expect("native runtime retired");
     }
 
+    #[test]
+    #[ignore = "one real minute on a software PTY; run explicitly for charge timeout changes"]
+    fn native_charge_timeout_stops_before_timer_sync_and_waits_for_confirmation() {
+        use std::time::{Duration, Instant};
+        let (port, mut peer) = serialport::TTYPort::pair().expect("software PTY");
+        peer.set_timeout(Duration::from_secs(2)).expect("timeout");
+        let (tx, commands) = mpsc::unbounded();
+        let (events, mut rx) = mpsc::unbounded();
+        let sender = BackendEventSender::new(events, || {});
+        let thread = std::thread::spawn(move || {
+            backend_runtime(commands, sender, Some(Box::new(port)));
+        });
+        wait_update(&mut rx, |s| {
+            s.connection == crate::core::ServerConnectionState::Connected
+        });
+        peer.write_all(&raw_report(2, 0)).expect("CV Idle");
+        wait_update(&mut rx, |s| s.device.activity_known && !s.device.active);
+        tx.unbounded_send(BackendCommand::StartTest(StartTestRequest {
+            config: TestConfiguration::ChargeConstantVoltage {
+                current_ma: 100,
+                voltage_mv: 4000,
+                cutoff_current_ma: 10,
+                charging_timeout_min: 0,
+                absorption_timeout_min: 1,
+            },
+            name: None,
+        }))
+        .expect("manual charge");
+        read_frame(
+            &mut peer,
+            OutboundFrame::StartConstantVoltageCharge(100, 4000, 10),
+        );
+        wait_update(&mut rx, |s| s.test.state == TestState::Starting);
+        let start = Instant::now();
+        while peer.bytes_to_read().expect("PTY bytes") == 0 {
+            assert!(start.elapsed() < Duration::from_secs(65), "missing Stop");
+            peer.write_all(&raw_report(12, 1))
+                .expect("CV Active at target");
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert!(start.elapsed() >= Duration::from_secs(60));
+        read_frame(&mut peer, OutboundFrame::Stop);
+        wait_update(&mut rx, |s| s.test.state == TestState::Stopping);
+        peer.write_all(&raw_report(2, 2))
+            .expect("CV Idle after Stop");
+        wait_update(&mut rx, |s| s.test.state == TestState::Completed);
+        assert_eq!(peer.bytes_to_read().expect("no TimerSync"), 0);
+        tx.unbounded_send(BackendCommand::Shutdown)
+            .expect("shutdown");
+        thread.join().expect("native runtime retired");
+    }
+
     fn fixture() -> (
         LocalBackend,
         Option<Box<dyn serialport::SerialPort>>,

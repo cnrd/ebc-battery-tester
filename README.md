@@ -713,6 +713,41 @@ releases may change freely while the compatible machine API remains v1.
 `/api/info` remains the version-neutral handshake even for future majors; there
 is no `/api/v1/` route tree.
 
+## Charging timeouts
+
+Manual constant-voltage charges and individual CV recipe steps accept two
+optional limits. Both use whole minutes (0–999). Zero or omission disables
+that limit, including for existing saved recipes.
+
+| Control | JSON field | Starts when |
+| --- | --- | --- |
+| Charging timeout | `charging_timeout_min` | The tester first confirms active charging. Includes absorption. |
+| Absorption timeout | `absorption_timeout_min` | An active report first measures at least the target voltage. Voltage dips do not reset it. |
+
+For example, `840` and `120` limit charging to 14 hours including at most
+2 hours of absorption. Reaching target at hour 9 gives a cutoff at hour 11;
+reaching it at hour 13 gives a cutoff at hour 14. The device's current cutoff
+can finish the charge sooner. Each new charge starts with fresh timers.
+Within the same session, Continue preserves elapsed charging time and, for
+the same target, elapsed absorption time. Paused time does not count.
+The server resumes its recorded settings; edits to a remote draft apply to
+the next Start.
+
+The backend sends Stop at the first elapsed limit. The run result identifies
+the timeout after the tester confirms inactivity. The recipe waits for a
+subsequent compatible zero-current inactive report before advancing. A timed
+completion does **not** establish full charge. Explicit Stop cancels the cycle.
+
+**These are software limits.** Keep the controlling backend running and
+receiving reports. Loss of communication, suspension or a failed write can
+leave the tester charging. Neither timer is programmed into the tester.
+Closing a remote UI leaves the server running; closing a direct WebUSB tab
+removes the executor.
+
+Upgrade the server and all clients before enabling these fields. Older strict
+decoders can reject timed recipes, history or snapshots. Disabled fields are
+omitted from JSON to preserve the original format.
+
 ## API outline
 
 Saved recipes are reusable editable templates with immutable installation-local

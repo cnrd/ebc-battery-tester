@@ -714,7 +714,18 @@ impl LocalBackend {
     fn tick_at(&mut self, now: Instant) -> LocalOutput {
         let mut output = self.expire_report_freshness(now);
         let previous_cycle = self.cycle.status().clone();
-        if let Some(minutes) = self.controller.next_timer_sync_at(now) {
+        if let Some(prepared) = self.controller.prepare_charge_timeout(now) {
+            // This is a step cutoff. A user Stop would cancel orchestration.
+            output.sends.push(LocalSend {
+                frame: OutboundFrame::Stop,
+                completion: SendCompletion::Command {
+                    prepared,
+                    cycle_action: None,
+                    notify_command: false,
+                    reset_history: false,
+                },
+            });
+        } else if let Some(minutes) = self.controller.next_timer_sync_at(now) {
             output.sends.push(LocalSend {
                 frame: OutboundFrame::TimerSync(minutes),
                 completion: SendCompletion::TimerSync(self.controller.authority_token()),
@@ -2573,6 +2584,57 @@ mod tests {
             [OutboundFrame::Stop, OutboundFrame::Disconnect]
         ));
         assert!(backend.shutdown().sends.is_empty());
+    }
+
+    #[test]
+    fn charge_timeout_does_not_override_user_stop_or_survive_loss_of_authority() {
+        let charge = CycleStep::Device {
+            config: TestConfiguration::ChargeConstantVoltage {
+                current_ma: 900,
+                voltage_mv: 14400,
+                cutoff_current_ma: 100,
+                charging_timeout_min: 1,
+                absorption_timeout_min: 1,
+            },
+            completion: CycleStepCompletion::Hardware,
+        };
+        let cv = |state| DeviceReport {
+            mode: DeviceMode::ChargeConstantVoltage,
+            voltage_mv: 14400,
+            ..report(state, 1)
+        };
+        for cancel in [true, false] {
+            let mut backend = connected_backend();
+            let start = backend.start_cycle(cycle_request(recipe(vec![
+                charge.clone(),
+                device_step(100),
+            ])));
+            finish_success(&mut backend, &start);
+            backend.report(cv(ReportState::Active), true);
+            backend.set_elapsed_for_test(60);
+            let cutoff = backend.tick();
+            assert!(matches!(
+                send_frames(&cutoff).as_slice(),
+                [OutboundFrame::Stop]
+            ));
+            assert!(backend.authorize_send(cutoff.sends[0]).1);
+            finish_success(&mut backend, &cutoff);
+            assert!(backend.tick().sends.is_empty());
+            let expected = if cancel {
+                let user_stop = backend.command(ApiCommand::Stop);
+                assert!(user_stop.sends.is_empty());
+                CycleState::Stopped
+            } else {
+                let expiry = Instant::now() + crate::controller::REPORT_FRESHNESS_TIMEOUT;
+                assert!(backend.tick_at(expiry).sends.is_empty());
+                CycleState::Interrupted
+            };
+            for _ in 0..2 {
+                let output = backend.report(cv(ReportState::Idle), true);
+                assert!(output.sends.is_empty());
+                assert_eq!(backend.cycle.status().state, expected);
+            }
+        }
     }
 
     #[test]

@@ -101,6 +101,18 @@ pub enum CommandKind {
     Calibration,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChargeTimeout {
+    Charging,
+    Absorption,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TimeoutStop {
+    Accepted(u64),
+    Written(ChargeTimeout),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedCommand {
     command: ApiCommand,
@@ -112,6 +124,7 @@ pub struct PreparedCommand {
     operation_epoch: u64,
     attempt_id: u64,
     orchestration_epoch: Option<u64>,
+    charge_timeout: Option<ChargeTimeout>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +154,10 @@ impl PreparedCommand {
 
     pub fn kind(&self) -> CommandKind {
         self.kind
+    }
+
+    pub fn is_charge_timeout(&self) -> bool {
+        self.charge_timeout.is_some()
     }
 }
 
@@ -330,6 +347,10 @@ pub struct TestController {
     // Deduplicate only until a new report evaluates this Stop intent. A later
     // Active report means it is still unconfirmed and an explicit retry may write.
     stop_awaiting_report: bool,
+    timeout_stop: Option<TimeoutStop>,
+    // Positions on the owned elapsed clock, so time spent stopped never counts.
+    charge_start: Duration,
+    absorption_start: Option<Duration>,
     physical: PhysicalState,
     connection_generation: u64,
     authority_generation: u64,
@@ -395,11 +416,20 @@ impl TestController {
     /// Accepted safety intent cancels ordinary control before the write is
     /// awaited. Retain at most the final-counter attribution, not Active control.
     pub(crate) fn accept_stop_at(&mut self, prepared: PreparedCommand, now: Instant) {
-        if !matches!(prepared.frame, Some(OutboundFrame::Stop))
+        if prepared.kind != CommandKind::Stop
+            || prepared.is_charge_timeout() // already accepted by prepare_charge_timeout
             || !self.completion_is_current(prepared)
         {
             return;
         }
+        // Even a deduplicated explicit Stop cancels automatic completion.
+        self.timeout_stop = None;
+        if matches!(prepared.frame, Some(OutboundFrame::Stop)) {
+            self.begin_stopping(now);
+        }
+    }
+
+    fn begin_stopping(&mut self, now: Instant) {
         if self.lifecycle != Lifecycle::Stopping {
             self.stopping_owns_metrics = self.lifecycle == Lifecycle::RunningOwned;
             self.clock.stop(now);
@@ -461,6 +491,9 @@ impl TestController {
             lifecycle,
             stopping_owns_metrics: false,
             stop_awaiting_report: false,
+            timeout_stop: None,
+            charge_start: Duration::ZERO,
+            absorption_start: None,
             physical: PhysicalState::Unknown,
             connection_generation: 0,
             authority_generation: 0,
@@ -589,6 +622,7 @@ impl TestController {
         }
         self.physical = PhysicalState::Unknown;
         self.stopping_owns_metrics = false;
+        self.timeout_stop = None;
         self.acquisition_deadline = None;
         self.resume_capacity_baseline = None;
         self.report_generation = None;
@@ -849,6 +883,7 @@ impl TestController {
             operation_epoch: self.operation_epoch,
             attempt_id: self.allocate_attempt(),
             orchestration_epoch: None,
+            charge_timeout: None,
         })
     }
 
@@ -882,6 +917,7 @@ impl TestController {
             operation_epoch: self.operation_epoch,
             attempt_id: self.allocate_attempt(),
             orchestration_epoch: None,
+            charge_timeout: None,
         })
     }
 
@@ -899,6 +935,14 @@ impl TestController {
     ) -> Result<(), String> {
         if !self.completion_is_current(prepared) {
             return Err("command belongs to an old physical connection".to_owned());
+        }
+        if prepared.is_charge_timeout()
+            && !(matches!(self.timeout_stop, Some(TimeoutStop::Accepted(id)) if id == prepared.attempt_id)
+                && self.lifecycle == Lifecycle::Stopping
+                && self.stopping_owns_metrics
+                && self.has_fresh_report(PhysicalState::Active, now))
+        {
+            return Err("charge timeout no longer has authority".to_owned());
         }
         if matches!(prepared.frame, Some(OutboundFrame::Stop)) {
             return Ok(());
@@ -982,6 +1026,8 @@ impl TestController {
                     .checked_add(1)
                     .expect("operation identities exhausted");
                 self.clock.start_fresh();
+                self.charge_start = Duration::ZERO;
+                self.absorption_start = None;
                 self.energy.reset();
                 self.capacity.reset();
                 self.lifecycle = Lifecycle::Starting;
@@ -1022,6 +1068,21 @@ impl TestController {
                     self.capacity.rebase(raw);
                     self.resume_capacity_baseline = Some(raw);
                 }
+                if let Some(TestConfiguration::ChargeConstantVoltage { voltage_mv, .. }) =
+                    prepared.resume_config
+                {
+                    if let Some(TestConfiguration::ChargeConstantVoltage {
+                        voltage_mv: old, ..
+                    }) = self.test.config
+                    {
+                        if old != voltage_mv {
+                            self.absorption_start = None;
+                        }
+                    } else {
+                        self.charge_start = self.clock.elapsed(now);
+                        self.absorption_start = None;
+                    }
+                }
                 self.test.config = prepared.resume_config;
                 self.lifecycle = Lifecycle::Starting;
                 self.acquisition_deadline = Some(now + REPORT_FRESHNESS_TIMEOUT);
@@ -1052,8 +1113,11 @@ impl TestController {
             },
             ApiCommand::Connect | ApiCommand::Disconnect | ApiCommand::Stop => {}
         }
-        if prepared.kind == CommandKind::Stop && prepared.frame.is_some() {
-            self.stop_awaiting_report = true;
+        if prepared.kind == CommandKind::Stop {
+            self.timeout_stop = prepared.charge_timeout.map(TimeoutStop::Written);
+            if prepared.frame.is_some() {
+                self.stop_awaiting_report = true;
+            }
         }
         true
     }
@@ -1208,6 +1272,12 @@ impl TestController {
             };
             if owns_metrics {
                 let elapsed = self.clock.elapsed(now);
+                if let Some(TestConfiguration::ChargeConstantVoltage { voltage_mv, .. }) =
+                    self.test.config
+                    && report.voltage_mv >= voltage_mv
+                {
+                    self.absorption_start.get_or_insert(elapsed);
+                }
                 let capacity_mah = self.capacity.observe(report.capacity_mah, true);
                 let (capacity_mah, energy_wh) = if self.mode == ControllerMode::Server {
                     (
@@ -1293,8 +1363,18 @@ impl TestController {
                 Lifecycle::Stopping => {
                     self.lifecycle = Lifecycle::Idle;
                     self.stopping_owns_metrics = false;
-                    self.test.state = TestState::Stopped;
-                    self.test.result = Some("stop confirmed by hardware".to_owned());
+                    if let Some(TimeoutStop::Written(reason)) = self.timeout_stop.take() {
+                        self.test.state = TestState::Completed;
+                        let label = match reason {
+                            ChargeTimeout::Charging => "charging",
+                            ChargeTimeout::Absorption => "absorption",
+                        };
+                        self.test.result =
+                            Some(format!("{label} timeout; stop confirmed by hardware"));
+                    } else {
+                        self.test.state = TestState::Stopped;
+                        self.test.result = Some("stop confirmed by hardware".to_owned());
+                    }
                     outcome.transitioned_to_inactive = true;
                 }
             }
@@ -1302,6 +1382,43 @@ impl TestController {
         };
         self.update_elapsed_at(now);
         (outcome, measurement)
+    }
+
+    /// Accept one autonomous Stop after the backend has reconciled ingress and
+    /// expired controller/cycle authority. Only its successful write and a later
+    /// compatible inactive report can turn this into a completed charge.
+    pub fn prepare_charge_timeout(&mut self, now: Instant) -> Option<PreparedCommand> {
+        if !self.timer_sync_authorized_at(now) {
+            return None;
+        }
+        let TestConfiguration::ChargeConstantVoltage {
+            charging_timeout_min,
+            absorption_timeout_min,
+            ..
+        } = self.test.config?
+        else {
+            return None;
+        };
+        let elapsed = self.clock.elapsed(now);
+        let deadline = |start: Duration, minutes: u16| {
+            (minutes != 0).then(|| start + Duration::from_secs(u64::from(minutes) * 60))
+        };
+        let charging = deadline(self.charge_start, charging_timeout_min);
+        let absorption = self
+            .absorption_start
+            .and_then(|start| deadline(start, absorption_timeout_min));
+        let reason = match (charging, absorption) {
+            (Some(end), _) if elapsed >= end && absorption.is_none_or(|other| end <= other) => {
+                ChargeTimeout::Charging
+            }
+            (_, Some(end)) if elapsed >= end => ChargeTimeout::Absorption,
+            _ => return None,
+        };
+        let mut prepared = self.prepare_command_at(ApiCommand::Stop, now).ok()?;
+        prepared.charge_timeout = Some(reason);
+        self.timeout_stop = Some(TimeoutStop::Accepted(prepared.attempt_id));
+        self.begin_stopping(now);
+        Some(prepared)
     }
 
     pub fn next_timer_sync(&mut self) -> Option<u16> {
@@ -1408,6 +1525,7 @@ pub fn test_frame(config: &TestConfiguration, resume: bool) -> OutboundFrame {
                 current_ma,
                 voltage_mv,
                 cutoff_current_ma,
+                ..
             },
             false,
         ) => OutboundFrame::StartConstantVoltageCharge(current_ma, voltage_mv, cutoff_current_ma),
@@ -1416,6 +1534,7 @@ pub fn test_frame(config: &TestConfiguration, resume: bool) -> OutboundFrame {
                 current_ma,
                 voltage_mv,
                 cutoff_current_ma,
+                ..
             },
             true,
         ) => {
@@ -1674,6 +1793,247 @@ mod tests {
         controller
     }
 
+    fn charge(charging_timeout_min: u16, absorption_timeout_min: u16) -> TestConfiguration {
+        TestConfiguration::ChargeConstantVoltage {
+            current_ma: 1000,
+            voltage_mv: 4200,
+            cutoff_current_ma: 100,
+            charging_timeout_min,
+            absorption_timeout_min,
+        }
+    }
+
+    fn cv_report(state: ReportState, voltage_mv: u16) -> DeviceReport {
+        DeviceReport {
+            mode: DeviceMode::ChargeConstantVoltage,
+            voltage_mv,
+            ..report(state, 10)
+        }
+    }
+
+    fn charging(mode: ControllerMode, config: TestConfiguration) -> (TestController, Instant) {
+        let start = Instant::now();
+        let mut controller = connected_at(mode, start);
+        controller.report_at(report(ReportState::Idle, 0), start);
+        commit_at(&mut controller, ApiCommand::Start(config), start);
+        let first = start + Duration::from_secs(3);
+        let mut active = cv_report(ReportState::Active, 4199);
+        active.current_ma = 0;
+        controller.report_received_at(active, first, first + Duration::from_secs(1));
+        (controller, first)
+    }
+
+    fn charge_due(mode: ControllerMode) -> (TestController, Instant) {
+        let (mut controller, first) = charging(mode, charge(1, 0));
+        for seconds in (5..60).step_by(5) {
+            let now = first + Duration::from_secs(seconds);
+            controller.report_at(cv_report(ReportState::Active, 4000), now);
+            assert!(controller.prepare_charge_timeout(now).is_none());
+        }
+        (controller, first + Duration::from_secs(60))
+    }
+
+    #[test]
+    fn charge_timeout_uses_owned_receipt_time_and_latched_firmware_threshold() {
+        for (config, expected) in [
+            (charge(0, 0), None),
+            (charge(1, 1), Some((60, ChargeTimeout::Charging))),
+            (charge(2, 1), Some((75, ChargeTimeout::Absorption))),
+            (charge(0, 1), Some((75, ChargeTimeout::Absorption))),
+        ] {
+            let (mut controller, first) = charging(ControllerMode::Direct, config);
+            let limit = expected.map_or(120, |(seconds, _)| seconds);
+            for seconds in (5..limit).step_by(5) {
+                let at = first + Duration::from_secs(seconds);
+                let mut active = cv_report(ReportState::Active, 4199);
+                if seconds == 15 {
+                    active.voltage_mv = 4200;
+                    active.firmware_version = Some("3.0.2".to_owned());
+                }
+                controller.report_received_at(active, at, at + Duration::from_secs(1));
+                assert!(
+                    controller
+                        .prepare_charge_timeout(at + Duration::from_secs(1))
+                        .is_none()
+                );
+            }
+            let due = first + Duration::from_secs(limit);
+            let before = first + Duration::from_millis(limit * 1000 - 1);
+            assert!(controller.prepare_charge_timeout(before).is_none());
+            assert_eq!(
+                controller
+                    .prepare_charge_timeout(due)
+                    .and_then(|p| p.charge_timeout),
+                expected.map(|(_, reason)| reason)
+            );
+        }
+    }
+
+    #[test]
+    fn charge_timeout_requires_post_write_inactive_and_never_retries_automatically() {
+        for mode in [ControllerMode::Server, ControllerMode::Direct] {
+            for state in [
+                ReportState::Idle,
+                ReportState::Finished,
+                ReportState::InactiveUnknown,
+            ] {
+                let (mut controller, due) = charge_due(mode);
+                let stop = controller.prepare_charge_timeout(due).expect("due");
+                assert!(matches!(stop.frame(), Some(OutboundFrame::Stop)));
+                assert!(controller.is_stopping());
+                assert!(controller.next_timer_sync_at(due).is_none());
+                assert!(controller.prepare_charge_timeout(due).is_none());
+                let written = due + Duration::from_secs(1);
+                assert!(controller.commit_command_at(stop, None, written));
+                let mut inactive = cv_report(state, 4199);
+                inactive.current_ma = 200;
+                inactive.capacity_mah = 11;
+                assert!(
+                    !controller
+                        .report_received_at(inactive.clone(), written, written)
+                        .0
+                        .accepted
+                );
+                let later = written + Duration::from_secs(1);
+                let active = cv_report(ReportState::Active, 4200);
+                assert!(
+                    controller
+                        .report_received_at(active, later, later)
+                        .1
+                        .is_none()
+                );
+                assert!(controller.is_stopping());
+                assert!(controller.prepare_charge_timeout(later).is_none());
+                assert!(controller.capabilities_at(later).stop);
+                assert!(
+                    controller
+                        .report_received_at(inactive, later, later)
+                        .0
+                        .transitioned_to_inactive
+                );
+                assert_eq!(controller.test.state, TestState::Completed);
+                assert_eq!(controller.test.elapsed_seconds, 60);
+                assert_eq!(controller.test.capacity_mah, Some(11));
+                controller.report_at(cv_report(ReportState::Idle, 4100), later);
+                assert_eq!(controller.test.state, TestState::Completed);
+                assert!(!controller.capabilities_at(later).resume);
+            }
+        }
+    }
+
+    #[test]
+    fn charge_timeout_cannot_survive_expiry_failure_contradiction_or_user_stop() {
+        let mode = ControllerMode::Server;
+        let (mut controller, due) = charge_due(mode);
+        let stale = due + Duration::from_secs(5);
+        assert!(controller.prepare_charge_timeout(stale).is_none());
+        controller.report_at(cv_report(ReportState::Active, 4200), stale);
+        assert!(controller.prepare_charge_timeout(stale).is_none());
+
+        let (mut controller, due) = charge_due(mode);
+        let stop = controller.prepare_charge_timeout(due).expect("due");
+        let stale = due + Duration::from_secs(5);
+        assert!(controller.validate_prepared_at(stop, stale).is_err());
+        assert!(!controller.commit_command_at(stop, None, stale));
+        controller.report_at(cv_report(ReportState::Idle, 4000), stale);
+        assert_eq!(controller.test.state, TestState::Stopped);
+
+        let (mut controller, due) = charge_due(mode);
+        let stop = controller.prepare_charge_timeout(due).expect("due");
+        controller.command_write_failed(stop.kind(), "failed");
+        assert!(!controller.commit_command_at(stop, None, due));
+        assert_eq!(controller.test.state, TestState::RecoveredUncertain);
+
+        for explicit in [false, true] {
+            let (mut controller, due) = charge_due(mode);
+            let stop = controller.prepare_charge_timeout(due).expect("due");
+            assert!(controller.commit_command_at(stop, None, due));
+            if explicit {
+                let user = controller
+                    .prepare_command_at(ApiCommand::Stop, due)
+                    .expect("duplicate");
+                assert!(user.frame().is_none());
+                controller.accept_stop_at(user, due);
+                assert!(controller.commit_command_at(user, None, due));
+            } else {
+                controller.report_at(
+                    report(ReportState::Active, 100),
+                    due + Duration::from_secs(1),
+                );
+            }
+            controller.report_at(
+                cv_report(ReportState::Idle, 4100),
+                due + Duration::from_secs(2),
+            );
+            assert_eq!(controller.test.state, TestState::Stopped);
+        }
+    }
+
+    #[test]
+    fn charge_timeout_loses_attribution_before_write_or_after_a_gap() {
+        let mode = ControllerMode::Direct;
+        let (mut controller, due) = charge_due(mode);
+        let stop = controller.prepare_charge_timeout(due).expect("due");
+        let user = controller
+            .prepare_command_at(ApiCommand::Stop, due)
+            .expect("user stop");
+        controller.accept_stop_at(user, due);
+        assert!(controller.validate_prepared_at(stop, due).is_err());
+        assert!(controller.commit_command_at(user, None, due));
+        controller.report_at(
+            cv_report(ReportState::Idle, 4000),
+            due + Duration::from_secs(1),
+        );
+        assert_eq!(controller.test.state, TestState::Stopped);
+
+        let (mut controller, due) = charge_due(mode);
+        let stop = controller.prepare_charge_timeout(due).expect("due");
+        let later = due + Duration::from_secs(1);
+        controller.report_at(cv_report(ReportState::Idle, 4000), later);
+        assert_eq!(controller.test.state, TestState::Stopped);
+        assert!(controller.validate_prepared_at(stop, later).is_err());
+
+        let (mut controller, due) = charge_due(mode);
+        let stop = controller.prepare_charge_timeout(due).expect("due");
+        assert!(controller.commit_command_at(stop, None, due));
+        controller.report_at(
+            cv_report(ReportState::Idle, 4000),
+            due + Duration::from_secs(5),
+        );
+        assert_eq!(controller.test.state, TestState::Stopped);
+    }
+
+    #[test]
+    fn charge_timeout_pauses_on_stop_and_resets_on_new_start() {
+        for resume in [true, false] {
+            let (mut controller, first) = charging(ControllerMode::Direct, charge(0, 1));
+            for seconds in (5..=105).step_by(5) {
+                let at = first + Duration::from_secs(seconds);
+                let state = match seconds {
+                    35..=65 => ReportState::Idle,
+                    _ => ReportState::Active,
+                };
+                let voltage = if seconds == 5 { 4210 } else { 4000 };
+                controller.report_at(cv_report(state, voltage), at);
+                if seconds == 30 {
+                    commit_at(&mut controller, ApiCommand::Stop, at);
+                }
+                if seconds == 65 {
+                    let command = if resume {
+                        ApiCommand::Resume
+                    } else {
+                        ApiCommand::Start(charge(0, 1))
+                    };
+                    commit_at(&mut controller, command, at);
+                }
+                assert_eq!(
+                    controller.prepare_charge_timeout(at).is_some(),
+                    resume && seconds == 105
+                );
+            }
+        }
+    }
+
     #[test]
     fn unknown_and_stale_inactive_stop_eligibility_is_independent_of_run_metadata() {
         let t0 = Instant::now();
@@ -1823,6 +2183,8 @@ mod tests {
                 current_ma: 1000,
                 voltage_mv: 4200,
                 cutoff_current_ma: 100,
+                charging_timeout_min: 0,
+                absorption_timeout_min: 0,
             },
         ];
         for mode in [ControllerMode::Direct, ControllerMode::Server] {

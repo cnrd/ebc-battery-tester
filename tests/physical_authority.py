@@ -1,6 +1,6 @@
 """Production server/HTTP/PTY regressions. Never opens a real serial device.
 
-Usage: python tests/physical_authority.py <ebc-server> <new scratch directory>
+Usage: python tests/physical_authority.py <ebc-server> <new scratch directory> [cv-timeout]
 """
 import concurrent.futures
 import csv
@@ -222,6 +222,33 @@ def contradiction(rig, owned, observed, firmware, cycle, first, sustained=False)
     assert rig.status()["test"]["state"] == "stopped"
     if cycle:
         assert rig.status()["cycle"]["state"] == "interrupted"
+
+
+def cv_timeout(rig, absorption):
+    # Reports are 4000 mV: at target only for the absorption case.
+    cv = dict(CONFIGS[2], voltage_mv=4000 if absorption else 4200,
+              charging_timeout_min=0 if absorption else 1,
+              absorption_timeout_min=1 if absorption else 0)
+    steps = [dict(type="device", config=config, completion="hardware") for config in (cv, CONFIGS[0])]
+    rig.observe()
+    rig.post("/cycle/start", dict(recipe=dict(steps=steps, repeat_count=1)))
+    started = time.monotonic()
+    for capacity in range(1, 31):
+        time.sleep(max(0, started + 2 * (capacity - 1) - time.monotonic()))
+        rig.observe(12, capacity)
+    # Keep the last Active fresh across the deadline without supplying a new
+    # report to trigger Stop. The backend must service the timer itself.
+    time.sleep(max(0, started + 59.9 - time.monotonic()))
+    assert rig.count(2) == 0 and rig.count(1) == 0
+    rig.wait(lambda: rig.count(2) == 1, "one-minute CV timeout Stop")
+    assert bytes(rig.wire[-10:]) == STOP and rig.count(1) == 0
+    assert rig.status()["device"]["active"]
+    os.write(rig.master, frame(2, 30, current=10))
+    rig.wait(lambda: rig.status()["cycle"]["state"] == "settling", "CV inactive with retained current")
+    assert rig.count(1) == 0
+    os.write(rig.master, frame(2, 30, current=0))
+    rig.wait(lambda: rig.count(1) == 1, "CC Start after later CV zero")
+    assert rig.count(33) == 1 and rig.count(2) == 1
 
 
 def receive_batch(rig):
@@ -602,6 +629,8 @@ def firmware_continue_archive(rig):
 
 
 def main():
+    if sys.argv[3:] not in ([], ["cv-timeout"]):
+        raise SystemExit(__doc__)
     binary = str(pathlib.Path(sys.argv[1]).resolve())
     scratch = pathlib.Path(sys.argv[2]).resolve()
     scratch.mkdir(parents=True, exist_ok=False)
@@ -627,6 +656,9 @@ def main():
     cases += [(f"terminal-capacity-archive-{cycle}", terminal_capacity_archive, (cycle,)) for cycle in (False, True)]
     cases.append(("continue-capacity-archive", continue_capacity_archive, ()))
     cases.append(("firmware-continue-archive", firmware_continue_archive, ()))
+
+    timeouts = [("cv-timeout-charging", cv_timeout, (False,)), ("cv-timeout-absorption", cv_timeout, (True,))]
+    cases = timeouts if sys.argv[3:] else timeouts + cases
 
     def run(case):
         name, test, args = case

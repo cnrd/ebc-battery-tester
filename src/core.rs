@@ -464,7 +464,17 @@ pub enum TestConfiguration {
         current_ma: u16,
         voltage_mv: u16,
         cutoff_current_ma: u16,
+        /// Backend charging limit in minutes; zero disables it.
+        #[serde(default, skip_serializing_if = "timeout_disabled")]
+        charging_timeout_min: u16,
+        /// Backend absorption limit in minutes; zero disables it.
+        #[serde(default, skip_serializing_if = "timeout_disabled")]
+        absorption_timeout_min: u16,
     },
+}
+
+fn timeout_disabled(minutes: &u16) -> bool {
+    *minutes == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,7 +485,7 @@ pub struct StartTestRequest {
 }
 
 impl TestConfiguration {
-    /// Checks device limits and the resolution representable on the wire.
+    /// Checks device limits, wire resolution, and backend timeout limits.
     ///
     /// # Errors
     /// Returns the first field that is outside its accepted range or cannot be
@@ -510,6 +520,8 @@ impl TestConfiguration {
                 current_ma,
                 voltage_mv,
                 cutoff_current_ma,
+                charging_timeout_min,
+                absorption_timeout_min,
             } => {
                 range(
                     "current_ma",
@@ -525,7 +537,19 @@ impl TestConfiguration {
                     MIN_CHARGE_CUTOFF_CURRENT_MA,
                     MAX_CHARGE_CUTOFF_CURRENT_MA,
                 )?;
-                step_10("cutoff_current_ma", cutoff_current_ma)
+                step_10("cutoff_current_ma", cutoff_current_ma)?;
+                range(
+                    "charging_timeout_min",
+                    charging_timeout_min,
+                    0,
+                    MAX_CUTOFF_TIME_MIN,
+                )?;
+                range(
+                    "absorption_timeout_min",
+                    absorption_timeout_min,
+                    0,
+                    MAX_CUTOFF_TIME_MIN,
+                )
             }
         }
     }
@@ -1049,6 +1073,61 @@ mod tests {
             invalid.validate().expect_err("invalid step").field,
             "current_ma"
         );
+    }
+
+    #[test]
+    fn cv_timeouts_validate_independently() {
+        let cv = |charging_timeout_min, absorption_timeout_min| {
+            TestConfiguration::ChargeConstantVoltage {
+                current_ma: 1000,
+                voltage_mv: 4200,
+                cutoff_current_ma: 100,
+                charging_timeout_min,
+                absorption_timeout_min,
+            }
+        };
+        for (charging, absorption) in [(0, 0), (999, 0), (0, 999), (1, 999)] {
+            assert_eq!(cv(charging, absorption).validate(), Ok(()));
+        }
+        assert_eq!(
+            cv(1000, 0).validate().expect_err("charging limit").field,
+            "charging_timeout_min"
+        );
+        assert_eq!(
+            cv(0, 1000).validate().expect_err("absorption limit").field,
+            "absorption_timeout_min"
+        );
+    }
+
+    #[test]
+    fn cv_timeouts_preserve_legacy_json_and_omit_disabled_limits() {
+        let legacy = serde_json::json!({
+            "mode": "charge_constant_voltage",
+            "current_ma": 1000,
+            "voltage_mv": 4200,
+            "cutoff_current_ma": 100
+        });
+        for (charging_timeout_min, absorption_timeout_min) in [(0, 0), (60, 0), (0, 15), (60, 15)] {
+            let mut json = legacy.clone();
+            if charging_timeout_min != 0 {
+                json["charging_timeout_min"] = charging_timeout_min.into();
+            }
+            if absorption_timeout_min != 0 {
+                json["absorption_timeout_min"] = absorption_timeout_min.into();
+            }
+            let config = TestConfiguration::ChargeConstantVoltage {
+                current_ma: 1000,
+                voltage_mv: 4200,
+                cutoff_current_ma: 100,
+                charging_timeout_min,
+                absorption_timeout_min,
+            };
+            assert_eq!(serde_json::to_value(config).expect("serialize CV"), json);
+            assert_eq!(
+                serde_json::from_value::<TestConfiguration>(json).expect("deserialize CV"),
+                config
+            );
+        }
     }
 
     #[test]
